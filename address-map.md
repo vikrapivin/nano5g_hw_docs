@@ -72,10 +72,30 @@ interrupt controller. One block per 1 MiB step except where noted. Inferred AHB
 | `39100000` | TV video scaler | | | own memory access | [tv-scaler](tv-scaler.md) |
 | `39200000` | TV mixer | | | own memory access | [tv-mixer](tv-mixer.md) |
 | `39300000` | TV output encoder | | | | [tv-encoder](tv-encoder.md) |
+| `39400000` | word `+0x04` polled by the 3-D graphics interrupt handler until it no longer reads 1 (`osos mem:0x083ac144`, literal `0x083ac338`); block unknown | | | | |
 | `39600000` | MPEG-4 Part 2 / H.263 / JPEG decoder | 45 | iPod OS clock id `0x40` | own memory access | [video-decoder](video-decoder.md#mpeg-4-part-2-h263-and-jpeg-decoder-0x39600000) |
 | `39700000` | GPIO interrupt controller | GPIO groups 0..6 on 33, 32, 31, 3, 2, 1, 0 | | | [interrupts](interrupts.md) |
 | `39800000` | JPEG encoder | 56 | | own memory access | [jpeg-encoder](jpeg-encoder.md) |
 | `39900000`, `39a00000` | camera capture interface | 57 | | own memory access | [camera-interface](camera-interface.md) |
+
+## 3-D graphics region `0x3b000000..0x3bdfffff`
+
+The iPod OS graphics stack names itself PowerVR MBXLite with VGPLite,
+OpenGL ES-CM 1.1 (`osos mem:0x0853c4d2..0x0853c500`). Its initializer maps
+these windows (`osos mem:0x082900fc`); the iPod OS clock ids gate
+`0x3c500068` bits 7, 6, 5 active low, named `MBX-bus`, `MBX-3D`, `MBX-core`
+(records `osos mem:0x08551d20..0x08551d67`, `0x08444f58..0x08444f87`, setter
+`mem:0x220002f4`).
+
+| Base | Block | IRQ | Gate (iPod OS clock id) | DMA endpoint | Page |
+|---|---|---:|---|---|---|
+| `3b000000` | MBX registers, `0x4000` mapped; identity at `+0xf00`/`+0xfe0..ffc`, events `+0x12c/130/134`, reset `+0x80` | 53 | `0x3c` bus, `0x3d` 3-D, `0x3e` core | own memory access (inferred) | |
+| `3b800000` | MBX window A, `0x200000` mapped | | | | |
+| `3ba00000` | MBX window B (command FIFO), `0x200000` mapped | | | | |
+| `3bc00000` | MBX window C, `0x200000` mapped | | | | |
+
+The same initializer writes `3d500400` = 7 and `3d500404` = 0 after the
+graphics setup. No device read of these registers is recorded.
 
 ## Control-peripheral region `0x3c000000..0x3fffffff`
 
@@ -112,7 +132,7 @@ operand RAM).
 | `3dc00000` | UART2 | | 19 | DMAC1 req 8/9 | [uart](uart.md) |
 | `3dd00000` | UART3 | | 18 | DMAC1 req 12/13 | [uart](uart.md) |
 | `3de00000` | single-wire interface (PMU / backlight) | 52 | 52 | | [backlight](backlight.md) |
-| `3e000000` | memory-system words `+0x08` (written `1f`), `+0x0c` (bits 1:0) | | | | [bus fabric](bus-fabric.md) |
+| `3e000000` | shared control words: `+0x04` bit 0 cleared for the MPEG-4 engine, set for AVC; `+0x08` (written `1f`); `+0x0c` (bits 1:0) | | | | [bus fabric](bus-fabric.md), [video-decoder](video-decoder.md) |
 | `3e100000` | SPI4 | | | | [spi-nor](spi-nor.md) |
 | `3e400000` | video encoder | 59 | | own memory access | [video-encoder](video-encoder.md) |
 | `3e500000` | fifth UART endpoint | | | DMAC0 req 4/5 | [uart](uart.md) |
@@ -152,4 +172,5 @@ SDRAM through one port or several; and the IRQ lines of the blocks left blank.
 | NAND controller timing computed from HCLK (clock service id 2) | `bootloader NandReadOnly.pe+0x23cc`, `+0x542c` | observed |
 | Data-engine region = AHB, control-peripheral region = APB | address split plus the rows above | inferred |
 | No firmware string or table names a bus for a peripheral | string search of osos, disk, bootloader ClockAndReset and NandReadOnly, diag TestClock | bounded negative search |
+| 3-D graphics windows, IRQ 53 (`0x35`), clock ids `0x3c..0x3e` = `0x3c500068` bits 7..5 | `osos mem:0x082900fc`, `0x082a19ac`, `0x08551d20`, `mem:0x220002f4` | observed |
 | Base, IRQ, gate and DMA columns | the linked block pages | as cited there |

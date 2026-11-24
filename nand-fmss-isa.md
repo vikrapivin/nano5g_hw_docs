@@ -182,10 +182,10 @@ is issued by the CPU, not by microcode: there is no RESET program on the 5G
 `FMC_CTRL0 = 0x77001 | mask << 1` and `FMC_CMD = 0xff` itself).
 
 **On-flash page format produced and consumed.** Sector 0 =
-`[parity P][meta 10][data 512]` with one BCH codeword over meta + data
-(order obs: m2GetPageLayout `bootloader NandReadOnly.pe+0x53d4` returns `{P, 10}` for
-the meta entry and `{P+10+(k-1)*(P+0x200), 0x200}` for data sector k;
-the microcode itself does not show the order);
+`[meta 10][parity P][data 512]` with one BCH codeword over meta + data
+(device test: raw reads without ECC place the metadata at bytes 0..9 and data
+sector k at `P+10+k*(P+0x200)`; m2GetPageLayout `bootloader NandReadOnly.pe+0x53d4`
+returns the same data offsets but `{P, 10}` for the meta entry);
 sectors 1.. = `[parity P][data 512]`; `P` = 13 (BCH8) or 26 (BCH16); eight
 sectors per 4 KiB page, sixteen per 8 KiB page. The READ/WRITE loops handle
 four sectors per 2 KiB chunk and repeat `P_CHUNKS` times. Boot-region pages

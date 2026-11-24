@@ -83,24 +83,27 @@ Refresh thresholds are 12 for BCH16 and 6 for BCH8 (software policy).
 
 ## Physical stream layout
 
-The layout-descriptor routine, `bootloader NandReadOnly.pe+0x53d4`, gives the ordering:
+A page read from column 0 without ECC (device test: Samsung `ec d5 94 29`,
+BCH16, 180 pages written by the iPod OS and four written through the WRITE
+program) has this order:
 
 ```text
-sector 0:     [parity P][metadata 10][data 512]
+sector 0:     [metadata 10][parity P][data 512]
 sector 1…N:   [parity P][data 512]
 P = 13 or 26
 ```
 
-The metadata segment starts at offset `P`; data sector `k` starts at
-`P + 10 + k*(P+512)`. Normal 4-KiB pages have eight sectors; 8-KiB pages
+The metadata occupies bytes 0..9; data sector `k` starts at
+`P + 10 + k*(P+512)` (36, 574, 1112 … 3802 for BCH16). The layout-descriptor
+routine, `bootloader NandReadOnly.pe+0x53d4`, gives the same data offsets but
+reports the metadata at offset `P`; the device places it at 0. In the same
+test the raw data differed from the corrected data in 4 bits of 1,554
+chunks (at most 1 per chunk), and erased pages read all 1s. Normal 4-KiB pages have eight sectors; 8-KiB pages
 have sixteen. Thus a 4096+218 device can consume all 218 spare bytes as
 `10 + 8*26`, while an 8192+376 BCH8 device consumes `10 + 16*13 = 218`
 bytes of its physical spare budget. Unused physical spare is not logical
 payload.
 
-The independent-driver requirements packet groups this as `[metadata+parity]`
-or puts metadata first; the descriptor routine places parity first, and this
-page follows the descriptor.
 
 Boot-region pages are separate: three sectors, each `[parity 26][data 512]`,
 1,536 payload bytes total, BCH16 and no normal metadata. BootROM and the
@@ -145,7 +148,8 @@ all-zero/all-one fault matrix are not measured on the device.
 | Finding | Evidence | Type / limit |
 |---|---|---|
 | Decode/encode values and parity sizes | `bootloader NandReadOnly.pe+0x4f4c/0x6728`; mode setter; ECC register definitions above | observed |
-| Parity precedes metadata | `bootloader NandReadOnly.pe+0x53d4` | observed; independent-driver packet disagrees |
+| Metadata at bytes 0..9, then parity, then data | raw page reads without ECC vs. corrected reads, Samsung `ec d5 94 29` | device; the descriptor `bootloader NandReadOnly.pe+0x53d4` lists the metadata at offset P |
+| Raw bits corrected: 4 in 1,554 chunks, at most 1 per chunk; erased pages read all 1s | same device test | device; one unit |
 | ROM poll and sequencer acknowledgement differ | BootROM reader and original programs linked above | observed; status-bit meanings incomplete |
 | Software erased/error aggregation | `bootloader NandReadOnly.pe+0x48dc`; reference decoder | observed; driver policy |
 | Physical BCH polynomial/order | not decoded | needs parity/data vectors from silicon |
