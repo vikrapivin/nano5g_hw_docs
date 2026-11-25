@@ -68,6 +68,7 @@ sources enabled. Bds's CPU teardown does not mask all VIC sources.
 | 29 | DMA block `0x38800000` | restore ISR `0x0802ef7c` |
 | 50 | USB PHY | restore `0x080726c0`, ISR `0x08038c51` |
 | 52 | PMU single-wire interface ([backlight](backlight.md)) | restore `0x080720b0` |
+| 53 (`0x35`) | MBX Lite 3-D core | OSOS install `0x082a19ac` (VIC1 bit 21); handler table entry `0x2200e9f0` |
 | 57 (`0x39`) | camera interface | diag `IspDriver.pe+0x60c` installs the handler; it sets Scaler `0x39000004 \|= 1` when CAMIF `+44` bit 0 is set, then clears `+44` and `+40` (`+0x5e8`) |
 
 Video, NAND and other driver IRQs are in their subsystem references.
