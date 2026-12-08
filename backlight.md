@@ -107,6 +107,15 @@ Protocol presets of the `bl` command (level 0..255, `+0xcbc..0xe34`, strings `0x
 `SystemPowerManagement` sleep entry sets 0 then `3fd4147f(1)`; wake sets `3fd4147f(0)` then `a0`
 (`diag SystemPowerManagement.pe+0x3cc..0x420`).
 
+## Device observation (idle watch)
+
+Read-only watch of `+00 +04 +0c +10 +14 +1c +24` and VIC1 raw (IRQ 52) every 20 ms for 15 s (741 samples), a window in which
+a button press and the backlight time-out were requested: the block reads `+00` = `0b06`, `+04` = 0, `+0c` = 0, `+10` = 7, `+14` = 0, `+1c` = 0,
+`+24` = 0 and VIC1 raw = 0 at the first sample and none changed at any later sample; no interrupt line rose. The idle values
+therefore differ from the initialisation literals above (`+00` = `1703`, `+04` = 1, `+10` low bits cleared); the source of the
+resting values is not identified, and no transfer, status event or timeout event of this
+block was visible while the backlight changed state.
+
 ## Unknown
 
 Serial line/pad routing, modulation frequency, register 24 period units, status
@@ -124,3 +133,4 @@ the Swif consumers in `TestBackLight` are not all read.
 | Diag init `+04 = 1`, `+00 = 0x1703`, channel 0/1 registers, data0 bit 7 masked on both | `diag Swif.pe+0x2a4..0x310` | observed |
 | Diag `swif -l`: `0a \| 0x30`, 10-bit level; `bl` presets | `diag TestBackLight.pe+0x1068`, `+0xcbc..0xe34` | observed |
 | Physical brightness and electrical limits | none in these routines | not measured |
+| At rest `+00` reads `0b06`, `+10` reads 7, the other watched words 0, and nothing changes in 15 s of button presses and backlight time-out; IRQ 52 stays low | device test (read-only watch, 741 samples) | device |

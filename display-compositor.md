@@ -195,9 +195,22 @@ applied to the step plus an offset (not decoded further). The tables equal the O
 
 The [scaler block](scaler.md) at `0x39000000` repeats this filter-bank layout.
 
+## Idle read-back and writable bits (device test)
+
+With the LCD clock gates open (`+48` bit 14 and `+68` bits 14, 11, 10, 9 clear) and the panel running, `+000` read `6`, `+010` read 0 and `+020` read 0. Each bit of `+010` (bits 0..11) and
+of `+020` (all 32) was flipped, read back and the old word written back:
+
+| Offset | Bits that hold a flip | Mask |
+|---|---|---|
+| `+010` | 0..11 | `0xfff` (bits 12..31 were not flipped) |
+| `+020` | 0..11, 16, 17, 20..23 | `0x00f30fff` |
+
+`+010` holds exactly the twelve bits of the three per-layer format nibbles (and the OSOS background value `0x231` fits it). The `+020` mask covers the documented fields: format and field at bits 8..11,
+fields 16/17/20, constant bit 21, rotation 22, direction 23; bits 12..15, 18, 19 and 24..31 do not hold. Every restore read back 0. What the panel showed during the flips was not recorded.
+
 ## Unknowns
 
-- Diagnostic per-layer nibbles in `010` versus the OSOS background use of the same offset: not reconciled.
+- Diagnostic per-layer nibbles in `010` versus the OSOS background use of the same offset: not reconciled (the register holds 12 bits, enough for either).
 - Diagnostic classes of the filter threshold chain: not decoded.
 - TV output and alternate CLCD modes are not covered here.
 - Some processing fields are named by bit position only.
@@ -214,4 +227,5 @@ The [scaler block](scaler.md) at `0x39000000` repeats this filter-bank layout.
 | Diagnostic init values, layer nibbles, video-layer setup | `diag Clcd.pe+0x434`, `+0x540..0x5a8`, `+0x718`, `+0x76c` | observed |
 | Filter sets 1..7 are Hamming-windowed sinc, cutoff (k+1)/8, 9 phases in 1/16 steps | table values above, least-error fit | inferred |
 | Diagnostic filter tables differ in 4 places | `diag Clcd.pe+0xb08`, `+0x1018` vs OSOS tables | observed (byte comparison) |
+| `+010` holds 12 bits (`0xfff`) and `+020` holds `0x00f30fff`; at rest `+000` `6`, `+010` 0, `+020` 0 | device test (3 words, 44 flips with restore) | device; no display effect recorded |
 | Optical/electrical specification | not derivable from current coverage | not decoded |

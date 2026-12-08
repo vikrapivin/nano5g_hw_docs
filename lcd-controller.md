@@ -12,19 +12,19 @@ table covers all 21 reconstructed source accesses with their exact expressions.
 
 | Offset | Firmware access / meaning |
 |---|---|
-| `00` | bus mode: pixel `01100db8`; command `01000c20`, OSOS preserving old bits 31:30 and 2:0 |
+| `00` | bus mode: pixel `01100db8`; command `01000c20`, OSOS preserving old bits 31:30 and 2:0. Reads `01100db8` at idle (device test) |
 | `04` | command output; 8- and 16-bit command paths |
 | `08` | 16-bit data/pixel path, used in OSOS and restore firmware |
 | `10` | write 0 to request one bus read cycle |
 | `14` | read result; delivered byte is register>>1 |
 | `18` | diagnostics write `000101bf` (not written by OSOS; meaning unknown) (`diag Clcd.pe+0x434`) |
-| `1c` | bit 0 read ready; bit 1 interface idle; bit 4 transmit busy |
-| `20` | initialization `11`; phase/timing meaning incomplete |
+| `1c` | bit 0 read ready; bit 1 interface idle; bit 4 transmit busy. Reads `00000006` at idle (device test) |
+| `20` | initialization `11`; phase/timing meaning incomplete. Reads `00000011` (device test) |
 | `40` | command-data bytes and streamed RGB565 pixel data; DMA destination |
 | `68` | diagnostics write `(mode == 1)` from the layer-format routine (`diag Clcd.pe+0xaec`); meaning unknown |
 | `70` | CLCD interface setup 1 |
 | `74` | CLCD transfer width<<16 \| height |
-| `78` | CLCD setup `000a000a`; timing fields unknown |
+| `78` | CLCD setup `000a000a`; timing fields unknown. Reads `0005000a` at idle on the device; values `00050005` and `00140014` written for a run changed no transfer time (device test, below) |
 | `7c` | initialization `201`; meaning incomplete |
 | `80` | GRAM-window setup bracket: 1 then 0 |
 | `88` | initialization `01000000`; meaning incomplete |
@@ -88,6 +88,24 @@ Suspend/wake must drain transfers, run the panel-specific sleep/init, and
 coordinate gate and backlight state; display-on alone does not reproduce the
 original wake path.
 
+## Transfer timing (device test)
+
+A 64x64 block (8,192 bytes) and a full frame (240x376, 180,480 bytes) were sent by PL080 DMAC0 to `+0x40`, three times each,
+timed from the first register write until the channel and `1c` showed idle; after the DMA the interface was idle within 2..4 µs.
+
+| Controller word held for the run | 64x64 median | Full frame (min..max) |
+|---|---:|---|
+| `+0x78` = `00050005` (rest value `0005000a`), `+0x20` = `11` | 1,937 µs (4.23 MB/s) | 46.4..47.3 ms |
+| `+0x78` = `00140014`, `+0x20` = `11` | 1,937 µs | 46.9..47.2 ms (one 64x64 run took 4.64 ms) |
+| `+0x20` = `22` (rest value `11`), `+0x78` = `0005000a` | 2,532 µs (3.24 MB/s) | 62.0..63.7 ms (2.89 MB/s) |
+
+Writing `+0x78` with either value leaves the transfer time unchanged, so the register does not set the DMA write rate.
+Writing `22` into `+0x20` lengthens the 64x64 transfer by 31% and the frame by 33%, so `+0x20` sets a timing
+of the write cycle (doubling both nibbles of the word does not double the time; a fixed part of the cycle is outside it).
+All words were restored; no run failed and the displayed frame was not inspected. The DMAC0 interrupt line (VIC0 line 16) rose
+in every case; the full frame also raised VIC0 lines 8 and 19. An unwritten reference run is not part of these three;
+the `+0x78` runs, which keep `+0x20` = `11`, are the reference for the resting `+0x20`.
+
 ## Panel reset
 
 The bootloader LCD modules do not toggle a panel reset line. The diagnostics `lcd` test drives the
@@ -98,7 +116,7 @@ panel reset on GPIO port 9 bit 7 (selector `0x00090007`, `diag TestLCDDisplay.pe
 ## Unknown
 
 Panel connector data width, pad-to-pin mapping, every LCDCON bit, and the meaning of
-`18`/`20`/`68`/`78`/`7c`/`88`. Early GPIO configuration elsewhere is a separate prerequisite.
+`18`/`68`/`78`/`7c`/`88` (`20` lengthens the transfer when raised from `11` to `22`; `78` does not change the DMA transfer time). Early GPIO configuration elsewhere is a separate prerequisite.
 
 ## Finding ledger
 
@@ -109,3 +127,6 @@ Panel connector data width, pad-to-pin mapping, every LCDCON bit, and the meanin
 | CLCD handshake registers | OSOS CLCD state and hardware init routines | observed |
 | Panel reset = GPIO port 9 bit 7 | `diag TestLCDDisplay.pe+0x1d2c..0x1d6c`, literal `0x90007` | observed (selector semantics inferred from the codec reset) |
 | Diagnostics write `18`, `68` and the `78`/`74`/`70`/`7c` order | `diag Clcd.pe+0x434`, `+0xaec` | observed |
+| At idle `00` reads `01100db8`, `1c` reads `00000006`, `20` reads `00000011`, `78` reads `0005000a` | device test | device |
+| `+0x78` = `00050005` or `00140014` leaves DMA transfer times unchanged (64x64 1,937 µs, frame about 47 ms); `+0x20` = `22` raises them to 2,532 µs and 62.5 ms | device test (3 runs per case, words restored) | device |
+| Panel read-back of written pixels and the DMA-write read-back result | [panel memory read](lcd-panels.md#panel-memory-read) | device |

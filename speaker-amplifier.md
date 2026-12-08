@@ -77,7 +77,7 @@ on failure, so a repeated request may skip the retry.
 
 `TestClicker -s time` is a separate speaker-drive test: complementary 1 kHz drive on GPIO `0x10000` and `0x10001` (port 1.0/1.1), cfg `0xe` low / `0xf` high, Stall 1 us between edges and 500 us half period, `time*1000` iterations; `-h` = `0x10000` high + `0x10001` low, `-l` = opposite; `-b` buzzer through the PWM protocol (Pwm base `0x3c700000`, clock id `0x1e`) (`diag TestClicker.pe+0xc84..0xeee`).
 
-Register-read protocol, fault/status input, maximum power, speaker impedance,
+Register-read protocol (the part acknowledges its address but a one-byte read is NACKed, see the ledger), fault/status input, maximum power, speaker impedance,
 thermal behavior, analog pinout.
 
 ## Finding ledger
@@ -88,4 +88,5 @@ thermal behavior, analog pinout.
 | Init and gains | `mem:0x082c0bf8`, `0x082c0ca8` | observed |
 | Diagnostics path: I2C1, port 14.3 enable, `[v,v]` writes, 2500/1000 us waits, 36-level gain | `diag DxeLM48557.pe+0x240,+0x2f0,+0x3bc,+0x458,+0x494` | observed |
 | `TestClicker` GPIO 1.0/1.1 drive and PWM buzzer | `diag TestClicker.pe+0xc84..0xeee` | observed |
+| `0x6f` on bus 1 acknowledges an address-only write and NACKs a one-byte read (scan and a single raw read); nothing else was sent | device test (scan in two modes; one raw read) | device; consistent with a command-only part, no command sent |
 | Analog characteristics | none recovered | unknown |

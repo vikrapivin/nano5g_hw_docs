@@ -73,6 +73,7 @@ interrupt controller. One block per 1 MiB step except where noted. Inferred AHB
 | `39200000` | TV mixer | | | own memory access | [tv-mixer](tv-mixer.md) |
 | `39300000` | TV output encoder | | | | [tv-encoder](tv-encoder.md) |
 | `39400000` | word `+0x04` polled by the 3-D graphics interrupt handler until it no longer reads 1 (`osos mem:0x083ac144`, literal `0x083ac338`); block unknown | | | | |
+| `39500000` | word read as 1 at every 64 KiB step of the 1 MiB window (device test); block unknown | | | | |
 | `39600000` | MPEG-4 Part 2 / H.263 / JPEG decoder | 45 | iPod OS clock id `0x40` | own memory access | [video-decoder](video-decoder.md#mpeg-4-part-2-h263-and-jpeg-decoder-0x39600000) |
 | `39700000` | GPIO interrupt controller | GPIO groups 0..6 on 33, 32, 31, 3, 2, 1, 0 | | | [interrupts](interrupts.md) |
 | `39800000` | JPEG encoder | 56 | | own memory access | [jpeg-encoder](jpeg-encoder.md) |
@@ -145,6 +146,12 @@ register offsets are on the [DMA page](dma.md). The I2S endpoints are
 `0x3c710000` reads 0. Addresses not listed here have not been seen in any
 image; a gap is not proof that nothing is decoded there.
 
+Device test (one 32-bit read per 64 KiB step, 1,088 reads, over the 68 1 MiB windows of `0x38000000..0x3fffffff` that the tables
+above do not list; the USB core and PHY windows left out): no read faulted or stalled, every window returned one constant value
+across its 16 steps, 67 windows read 0 (`38600000`, `38b00000`, `38d00000`, `39b00000..3af00000`, `3b100000..3b700000`,
+`3be00000`, `3bf00000`, `3c000000`, `3cb00000`, `3d300000`, `3d600000`, `3d800000`, `3d900000`, `3df00000`, `3e200000`,
+`3e300000`, `3e600000..3fe00000`) and `39500000` reads 1. A one-read-per-window pass returned the same values.
+
 ## Memory
 
 | Range | Contents | Page |
@@ -170,7 +177,9 @@ SDRAM through one port or several; and the IRQ lines of the blocks left blank.
 | SPI0/1/2 dividers computed from PCLK | `bootrom mem:0x20005304` | observed |
 | Timer-block timeouts scaled by PCLK | `bootrom mem:0x20003384`, `0x20003438` | observed |
 | NAND controller timing computed from HCLK (clock service id 2) | `bootloader NandReadOnly.pe+0x23cc`, `+0x542c` | observed |
-| Data-engine region = AHB, control-peripheral region = APB | address split plus the rows above | inferred |
+| Data-engine region = AHB, control-peripheral region = APB | address split plus the rows above | inferred; the measured read cost of one register per block (22.9..26.9 CPU cycles in the data-engine region, 26.9 in the control-peripheral region, 28.9 single-wire, 65.5 I2C) does not separate the two regions ([bus fabric](bus-fabric.md)) |
 | No firmware string or table names a bus for a peripheral | string search of osos, disk, bootloader ClockAndReset and NandReadOnly, diag TestClock | bounded negative search |
 | 3-D graphics windows, IRQ 53 (`0x35`), clock ids `0x3c..0x3e` = `0x3c500068` bits 7..5 | `osos mem:0x082900fc`, `0x082a19ac`, `0x08551d20`, `mem:0x220002f4` | observed |
 | Base, IRQ, gate and DMA columns | the linked block pages | as cited there |
+| 68 unlisted windows of `0x38000000..0x3fffffff` read without fault, 67 as 0 and `39500000` as 1; every window constant over its 64 KiB steps | device test (1,088 reads) | device; blocks behind them unknown |
+| Mask-ROM window repeats every 64 KiB; SRAM does not repeat with period `0x20000`, `0x40000` or `0x50000` | device tests ([CPU/memory](cpu-memory.md)) | device |

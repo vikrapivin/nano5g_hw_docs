@@ -108,9 +108,25 @@ drawn through GOP Blt; options `--iqc`, `--fatp`, `--dqe` (`+0x1266..0x1436`).
 After a column and row window (`2a`, `2b`) in command mode, command `2e` (memory read) sent in the
 interface's 8-bit serial mode returns data: a first byte, then the window's pixels, and a framebuffer
 picture of eight colour bars reads back with a two-byte period per pixel (pure red reads `fc 00`).
-The byte layout of a pixel is not yet decoded. In two runs, reads taken after a direct RGB565 DMA
-transfer and after a compositor picture with a 512-byte line pitch returned only zero bytes, while reads
-after the framebuffer and after a packed compositor picture returned data (device).
+The byte layout of a pixel is described below. In two earlier runs, reads taken after a direct RGB565 DMA transfer and after a compositor picture with a 512-byte line pitch returned only zero bytes, while reads after the framebuffer and after a packed compositor picture returned data (device).
+
+Pixel layout, measured by writing known RGB565 pixels at row 100 (command mode, windows `2a`/`2b` over the pixels, `2c`, then the
+pixels in frame mode), then reading them back (command mode, the same windows, `2e`, one controller read cycle per byte after a
+100 us wait, `8 + 2n + 8` bytes) (device test):
+
+- For the green ramp (64 pixels, value `i` in bits 10:5), the blue ramp (32 pixels, `i` in bits 4:0) and a 16-pixel mixed-colour
+  pattern, the pixels start after one leading byte and take two bytes each, high byte first. The red ramp (32 pixels, `i` in
+  bits 15:11) read back in a layout with no leading byte and low byte first; the other three did not fit that layout.
+- The low byte of each pixel (bits 7:0) read back correctly in 98 to 100 % of the pixels per bit in a 32-pixel pattern
+  (`R = i`, `G = 2i`, `B = i`) read ten times; the high byte (bits 15:8) was unreliable, 50 to 88 % per bit (bit 9 lowest at 50 %, bits 15 and 8 at
+  62 % and 64 %, bits 10..13 at 84..88 %).
+- Exact pixels: blue ramp 31 of 32 (one pixel lost bit 3), green ramp 8 of 64 (bits 10:8 agree in about half of the pixels, as if
+  they read 0), red ramp 14 of 32, mixed colours 5 of 16, the 32-pixel pattern 3 to 6 of 32 per read.
+
+Reads after a PL080 write of the 32-pixel pattern (DMAC0 channel 7, request 3, 16-bit, `CONFIG` `0x88c1`, 32 units moved) returned non-zero
+data in every variant: 30 of 32 pixels non-zero when read at once, 30, 31 and 30 after 1, 10 and 100 ms, 30 after the window command was sent
+again and 30 after a CPU rewrite of the same pixels; after a CPU write 29 to 31 of 32 pixels were non-zero at once and after 1, 10 and 100 ms.
+A DMA write of 32 pixels therefore does not by itself produce all-zero reads; the compositor picture with a 512-byte pitch was not repeated.
 
 ## Finding ledger
 
@@ -121,4 +137,6 @@ after the framebuffer and after a packed compositor picture returned data (devic
 | Panel pinout, ratings, vendor fields | not in recovered scripts | meaning unknown |
 | Panel reset GPIO port 9 bit 7, 120 ms waits | `diag TestLCDDisplay.pe+0x1d2c..0x1d6c` | observed |
 | LCD protocol methods and write-script grammar, ID register `04` byte names | `diag TestLCDDisplay.pe+0x1e20..0x1f28`, `+0x1da0..0x1dd2` | observed |
-| Memory read `2e` in 8-bit serial mode returns pixel data, two bytes per pixel (red `fc 00`); layout not decoded | device: framebuffer colour bars read back, rows 100..103 | device |
+| Memory read `2e` in 8-bit serial mode returns pixel data, two bytes per pixel (red `fc 00`); layout in the next row | device: framebuffer colour bars read back, rows 100..103 | device |
+| Read-back of CPU-written RGB565 pixels: one leading byte then two bytes per pixel, high byte first (green, blue, mixed patterns); red ramp fits no leading byte and low byte first; bits 7:0 read right in 98..100 % of pixels, bits 15:8 in 50..88 %; exact pixels 31/32 (blue ramp), 8/64 (green), 14/32 (red), 5/16 (mixed) | device test (four patterns, row 100) | device; the cause of the unreliable bits and of the red-ramp layout is not established |
+| After a PL080 write of 32 pixels, reads return non-zero data (30 of 32 pixels non-zero at once and after 1, 10, 100 ms, after a window re-send and after a CPU rewrite) | device test (six variants, ten reads) | device |

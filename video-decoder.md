@@ -44,7 +44,7 @@ mapping.
 | Offset | Meaning / programming |
 |---|---|
 | `1000` | decode start 1 |
-| `1004` | full reset: OR `7ff`, preserve upper bits; slice/frontend reset `(old&~f)\|c`; poll bit 0 clear. A third form at `mem:0x082ee0f8` stores exactly `3e0` (bits 9:5) and polls the whole register until zero (bounded); which sub-block it resets is not decided |
+| `1004` | full reset: OR `7ff`, preserve upper bits; slice/frontend reset `(old&~f)\|c`; poll bit 0 clear. A third form at `mem:0x082ee0f8` stores exactly `3e0` (bits 9:5) and polls the whole register until zero (bounded); which sub-block it resets is not decided. Device test (engine idle, gate open): a write of `3e0` ORed into `1004` (old 0) reads back 0 after 2 µs and after a further 20 ms, so the bits are not held (self-clearing, consistent with the poll until zero) |
 | `1008` | `field_pic_flag` (inferred from the slice field) |
 | `100c` | 1 when `bottom_field_flag` is 0 (inferred) |
 | `1010` | `direct_spatial_mv_pred_flag` (inferred) |
@@ -395,6 +395,7 @@ transform and output are done by the engine (inferred).
 | JPEG still decoding uses the same engine | `mem:0x080e44b0`, `0x080f5114`, ISR `0x08106794`; JPEG tables `mem:0x08466c18` | observed; split of work inferred |
 | Frame-store addresses written as the bus address with bit 31 cleared | `mem:0x082dfcda` (`lsls #1; lsrs #1`) | observed |
 | No B-VOP path | bounded: the two-store sequence in `mem:0x082d96c8` | inferred |
+| The status word `0002c` reads 3 with `3c500068` bit 3 cleared and also with it set (clock off), sixteen equal reads each, and the read takes 38.1 cycles per load with the bit cleared against 26.1 with it set | device test (128 loads each) | device |
 | Engine responds on silicon: with clock ID `0x40` enabled, `0002c` reads 3, `41808` reads 1, `60000` reads `40`, the other 43 listed registers read 0, IRQ45 stays low; all 128 matrix words read non-zero before any write and three matrix writes read back with neighbours unchanged | device identification probe (reads, three write/restore pairs, nothing decoded) | device |
 | Without the IRQ45 edge latch, pictures mostly end without IRQ45 (time-out with top status `100`, VLD status 4, DMA status 0) | device: clips 22..31 (MPEG-4 SP/ASP, H.263), every hardware pass | device |
 | With the edge latch, I and P pictures complete and differ from a software decode (FFmpeg) by at most 2 per sample; the QCIF H.263 clip differs by up to 255 from macroblock 4 of row 0 | device: clips 22..31, every hardware picture compared | device; QCIF cause not established |
@@ -404,3 +405,4 @@ transform and output are done by the engine (inferred).
 | Completion status `1074`: bits 1..6 are slice-syntax errors (VLC, macroblock type, sub-macroblock type, pattern, "idf", delta QP) after which the driver resets the core with `1004 = 0x3e0` and continues with the next slice; bit 7 is a time-out | `osos mem:0x082e24a4..0x082e24f2` (one bit test per message), `mem:0x082ee0f8` | observed |
 | CABAC, B slices (spatial and temporal direct, pyramid), explicit/implicit weights, 8x8 transform, custom scaling lists, up to four slices per picture and pictures up to 1280x720 decode exactly with the programming above | device: 21 clips, every picture compared with a software decoder, 0 mismatches; four-slice pictures intermittently end with an error status | device |
 | Slices of multi-slice pictures now and then end with status `0x20` or `0x08`, at random, whatever the time between slices (0 to 2000 us); after a `3e0` reset a repeated first slice gives the right picture, a repeated later slice does not | device: four-slice clips 03/04, six runs each at different waits, failing slice's first macroblock recorded; a slice-size-capped 720x480 clip | device; the cause is not established |
+| A write of `3e0` ORed into `1004` with the engine idle reads back 0 after 2 µs and after 20 ms | device test (gate open, register restored) | device; the sub-block it resets is still undecided |

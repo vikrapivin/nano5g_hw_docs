@@ -67,11 +67,20 @@ returns **without signaling the event**. Otherwise it handles DMA bit 31,
 error and status bits, setting states 8/9/10/11/12, then signals. The state
 byte is software, not the hardware status encoding.
 
+## Device test (clock gate not opened)
+
+With no clock gate opened for the block (the gate id `0x47` is not mapped to a clock bit, see [clocks](clocks-reset.md)), 57
+accesses ran without a fault or stall: reads of offsets `00..20`, `50`, `58..70`, `78..80`, `98`, `9c` all return 0; after the
+reset sequence above, writes of `0x8` (`00`), 0 (`0c`), `8` (`1c`), `ffffffff` (`7c`), `004d971e`, `002c5783`, `00836e13`
+(`5c..64`), `0x41` and `0x21` (`68`), `0x400040` (`10`, `14`) and `0x1000000` (`98`) each read back 0, and the poll of `78`
+after the `78` reset write is satisfied at once. In this state the block neither holds writes nor answers with
+status; it does not stop the bus.
+
 ## Original-firmware hazards
 
 - The original subtracts `0x100` from output capacity without an underflow check.
 - It has timeout/failure quirks that are not hardware requirements.
-- Not known: format-bit semantics, color-conversion coefficients, reset completion timing, error meanings, supported image sizes.
+- Not known: the physical gate bit of id `0x47` and every register behaviour with the clock running, format-bit semantics, color-conversion coefficients, reset completion timing, error meanings, supported image sizes.
 
 ## Finding ledger
 
@@ -80,3 +89,4 @@ byte is software, not the hardware status encoding.
 | Register offsets, tables, IRQ and retry sequence | original VAs | observed; differential tests reported |
 | Literal tables | tables at the addresses above | observed (byte comparison with firmware) |
 | Remaining fields and electrical behavior | no datasheet | meaning unknown |
+| With no gate opened the block reads 0 at every documented offset and holds no written word; reads and writes do not fault | device test (57 accesses) | device |

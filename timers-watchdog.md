@@ -109,9 +109,26 @@ VIC completion.
 
 ROM `0x200033b8` configures the separate counter in this order:
 `0x3c70008c/90/94/98 = 0xffffffff`, then `0x3c700088 = 0x00010050`, then
-`|= 0x10000000` (final `0x10010050`). The count is read at `0x3c700084`.
+`|= 0x10000000` (final `0x10010050`). The count is read at `0x3c700084`; two reads in a row returned different values
+(device test: the word runs).
 The 64-bit counter/latch/compare interpretation is not proven. ROM gate
 number `0x31` is used, see [clock numbering](clocks-reset.md).
+
+## Idle control words and writable bits of timer 7 (device test)
+
+At rest the control words read, in timer order: timers 0, 2, 3, 5, 6, 7 `0`, timer 1 `0x1040` (interrupt-enable bit 12 and bit 6), timer 4 `0x40` (the
+microsecond timer). Timer 7 (`0x3c700100`) was exercised because nothing else uses it. Each bit of four words was flipped, read back and the old word written back (bits 12..14 of
+`+00`, the interrupt enables, were left alone so that no interrupt could be raised):
+
+| Offset | Read at rest | Bits that hold a flip | Mask |
+|---|---|---|---|
+| `+00` CON | 0 | 3..6, 8..11, 24, 28 | `0x11000f78` (bits 0..2, 7 and 16..23, 25..27, 29..31 do not hold) |
+| `+08` DATA0 | 0 | all 32 | `0xffffffff` |
+| `+0c` DATA1 | 0 | all 32 | `0xffffffff` |
+| `+10` PRE | 0 | 0..9 | `0x3ff` |
+
+Bits 6 and 8..10 match the control word's documented use (bit 6 always set, input select in bits 10:8). Every restore read back the original word. Bits 3..5, 11, 24 and 28 of CON have no
+firmware use (device test).
 
 ## Watchdog and reset
 
@@ -122,6 +139,8 @@ number `0x31` is used, see [clock numbering](clocks-reset.md).
 | `0x3c800000` | `0x00100000`, then `0x3c500050 = 0xa5`, then spin | Production software reset: ClockAndReset slot 3 (`bootloader ClockAndReset.pe+0x5a8`, ARM), used by the diag `SystemReset` (`diag SystemReset.pe+0x220..0x22e`). Only for reset-type argument 0; other types return `0x8000001c` |
 | `0x3c800000` | `0` | restore system reset `0x08070c04`, right before software reset |
 | `0x3c500050` | `0xa5` | restore system reset and SecCore stub; software reset command |
+
+Device read of the four words at rest: `0x3c800000` `0x000000a5`, `+0x04` 0, `+0x08` 0, `+0x0c` `1`.
 
 Power-off is a different path: PMU register `0x31=2`, then `0x0a=1`
 (`disk mem:0x08056592`). Other watchdog offsets, timeout formula, reset-cause
@@ -136,5 +155,8 @@ register and refresh protocol are not known.
 | IRQ masks and W1C acknowledgement | restore `0x0802f51c` | observed |
 | Tick timer 5, IRQ 7 | `bootloader Timer.pe+0x2fc/+0x364/+0x408` | observed; exercised by dynamic analysis of the bootloader image; routing combinations unresolved |
 | Watchdog and software reset literals | ROM `0x200000e0/0x2000386c`; restore `0x08070c04` | observed; field meanings incomplete |
+| The separate counter word `0x3c700084` changes between consecutive reads | device test (re-read) | device |
+| Watchdog window at rest: `0x3c800000` `0xa5`, `+04` 0, `+08` 0, `+0c` 1 | device test (four words) | device |
 | Reset writes `0x3c800000 = 0x00100000` then `0x3c500050 = 0xa5` | `bootloader ClockAndReset.pe+0x5a8`; `diag SystemReset.pe+0x220..0x22e` | observed |
 | Timer 0 as PWM: `+00 = 0x50`, divider bits 10:8, `+0c` period, `+08` high time, `+04` bit 0 run | `diag Pwm.pe+0x420..0x558` | observed |
+| Timer CON words at rest: timer 1 `0x1040`, timer 4 `0x40`, the others 0; timer 7 holds writes in CON `0x11000f78`, DATA0 and DATA1 all 32 bits, PRE `0x3ff` | device test (8 words, 125 flips with restore) | device; function of CON bits 3..5, 11, 24, 28 unknown |

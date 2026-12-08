@@ -22,7 +22,7 @@ values in the same order. Register names are working names.
 | `0x08` | Start / busy, R/W | Write `1` (or `9`) to start one operation, then poll until bit 0 reads 0. Only bit 0 is ever tested. |
 | `0x0c` | Operation word, W | `dst \| (src1 << 16) \| (src2 << 24)`: three slot numbers, bits `[15:8]` always 0 as written. Written before every start. |
 | `0x10` | Slot flags, R/W | Bit n belongs to slot n. Driver writes 0 to clear all, clears single bits, copies a bit with a slot copy; never sets one directly. Meaning below. |
-| `0x14` | Control, R/W | Bits `[7:6]` slot-size code, bit 0 set together with it, bit 1 operation modifier (set and cleared around single operations). Meaning of bits 0 and 1 unknown. |
+| `0x14` | Control, R/W | Bits `[7:6]` slot-size code, bit 0 set together with it, bit 1 operation modifier (set and cleared around single operations). Meaning of bits 0 and 1 unknown. Device: reads `1` at rest. |
 | `0x18` | Unnamed, W | `rom_pka_set_reg18` writes a value and returns 1; no caller. Meaning unknown. |
 | `0x1c` | Interrupt status, R/W | Bit 0 tested by the ISR; the ISR writes back the value it read. |
 | `0x20` | Interrupt enable, R/W | Bit 0 = enable. `rom_pka_irq_enable` writes 1, `rom_pka_irq_disable` writes 0. |
@@ -194,6 +194,14 @@ The restore copy has no absolute-address reference to `+0x18/1c/20`.
   driver clears the RAM and flags itself, then writes `+0x00` and `+0x14` as full words. Reset values of the
   registers are unknown.
 
+## Device read-back
+
+With the clock gate open (bit cleared) the words `+00..+20` read 0 except `+14`, which reads `1` (so bit 0 of the control word is set at rest; `+1c` and `+20`
+read 0). The operand RAM is not zero: on one boot `+0x800..+0x80c` read `0x19ca6e56 0x8ab15fa3 0x8f1c2232 0x09c35bb4`, on the next boot `+0x800` read
+`0x3dca6e56` (two bits away from the earlier word), so the content is whatever the RAM holds at power-up. CPU writes of `0xa5a55a5a`, `0x12345678`,
+`0xdeadbeef` and `0` to those four words read back exactly (4 of 4) and the old words were put back. With the gate bit set (clock off) a read of `+0x800`
+returns 0, sixteen times in a row, where it read `0x3dca6e56` with the bit clear; the control words were not read with the gate set (device test). No operation was started.
+
 ## Timing
 
 All completion waits are unbounded poll loops on `+0x08` bit 0 (no counter, no delay, no timeout) in the
@@ -207,8 +215,8 @@ word, run-program chain 4, 5 or 6 steps.
 - What the slot flags in `+0x10` mean in hardware (inferred only as a result-sign/overflow marker, because
   the driver adds slot 0 back when one is set).
 - IRQ line number, and what sets `+0x1c` bit 0.
-- Reset values, whether `+0x00` bits are read-only capability or plain storage, behaviour above 2048 bits.
-- Whether the RAM keeps its contents with the gate off, and whether the CPU may read the RAM while an
+- Reset values (the words read 0 and `+0x14` reads 1 at rest, after earlier software ran), whether `+0x00` bits are read-only capability or plain storage, behaviour above 2048 bits.
+- Whether the RAM keeps its contents with the gate off (a read with the gate off returns 0), and whether the CPU may read the RAM while an
   operation runs.
 - Exact semantics of the multiply (modulus slot, Montgomery factor); only the slot pattern is known.
 
@@ -233,3 +241,4 @@ word, run-program chain 4, 5 or 6 steps.
 | ISR never installed | x-refs to `0x200084fc`, `0x200084a0`, `0x200084bc` | observed | searched bootrom only; bootloader PKE.pe has no `+0x1c/0x20` access in its 10 functions; restore image checked by absolute-address xrefs only |
 | Gate toggled per modexp; no reset write | `bootrom mem:0x20008d9c`, `mem:0x20008f18` | observed | |
 | All waits unbounded | `bootrom mem:0x20008798`, `0x200088f8`, `0x2000b75c`; `bootloader PKE.pe+0x902` | observed | |
+| Registers `+00..+20` read 0 except `+14` = 1; operand RAM holds nonzero power-up words, takes four CPU writes exactly, and reads 0 with the gate bit set | device test (10 words, 4 write-and-restore tests, one closed-gate read) | device | no operation run |

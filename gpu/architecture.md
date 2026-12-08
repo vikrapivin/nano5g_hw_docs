@@ -57,20 +57,20 @@ The exact display ownership transferred by that method is unresolved.
 **Register and FIFO layer.** This is the best recovered layer. It programs
 clocks and reset, identifies a core, manages event masks, emits ordered
 register pairs, initializes parameter pages, and streams FIFO words. Its
-behavior is precise enough for selected original-vs-replacement trace tests.
+behavior is precise enough to execute selected routines with controlled inputs and
+record their write traces.
 
 ## Rendering architecture context
 
 Imagination describes MBX as a tile-based deferred rendering family targeting
 OpenGL ES 1.x. That is useful architectural context, but it does not define this
-SoC's register layout or packet format. [Imagination's MBX overview](https://www.nxp.com/docs/en/fact-sheet/GLOBALLCTECOFS.pdf)
-provides the family-level description. The local evidence for separate parameter
+SoC's register layout or packet format. The local evidence for separate parameter
 memory, context transfers, and queued rendering comes from the routines cited
 here; their exact correspondence to every pipeline stage is still inferred.
 
-This GPU is separate from the [LCD compositor](../hardware/display-compositor.md),
-[video decoder](../hardware/video-decoder.md), and
-[video encoder](../hardware/video-encoder.md). Their working display/video paths
+This GPU is separate from the [LCD compositor](../display-compositor.md),
+[video decoder](../video-decoder.md), and
+[video encoder](../video-encoder.md). Their working display/video paths
 are not evidence that an MBX job has completed correctly.
 
 ## Finding ledger
@@ -82,4 +82,4 @@ are not evidence that an MBX job has completed correctly.
 | Hardware state is 0x19c bytes | `osos mem:0x082900fc` | observed | Device initializer | Every field's semantics |
 | Rendering preparation mixes state, pairs and a start write | `osos mem:0x082c1a88` | observed | One submission path | Complete render-state generator |
 | Flush and flip workers are separate | `osos mem:0x082a2ce0`, `0x082aed8e`, `0x082a4334`, `0x082b0d3e` | observed | Constructors and workers | All switch cases and presentation contract |
-| MBX family uses tiled deferred rendering | Linked Imagination family overview | external primary-source context | MBX family | Exact nano 5G configuration |
+| MBX family uses tiled deferred rendering | Published family-level description (external) | external context | MBX family | Exact nano 5G configuration |

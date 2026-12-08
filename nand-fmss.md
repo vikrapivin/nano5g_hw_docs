@@ -27,9 +27,9 @@ both before NAND access. ROM `mem:0x20001b3c` programs the pin mux:
 
 | GPIO register | NAND mux assignment |
 |---|---|
-| `0x3cf000c0` | `(old & 0x0000000f) | 0x22222220` |
+| `0x3cf000c0` | `(old & 0x0000000f) \| 0x22222220` |
 | `0x3cf000e0` | `0x22222222` |
-| `0x3cf00100` | `(old & 0xff0000f0) | 0x00333302` |
+| `0x3cf00100` | `(old & 0xff0000f0) \| 0x00333302` |
 
 These set the pin groups and alternate functions. Which package pad is D0, CLE,
 ALE, WE#, RE# or R/B# is not decoded. `CTRL0[8:1]` selects CE0..CE7, one bit
@@ -46,31 +46,68 @@ acknowledges events by writing the set-bit mask.
 
 | Offset | Name / access | Fields and observed use |
 |---|---|---|
-| `000` | `CTRL0`, R/W | CE mask `[8:1]`; hold `[14:12]`; setup `[18:16]`; read EDO `[30:28]`; DMA path bit 24; CPU FIFO-window bit 25. READ ORs timing with `0x01000801`; WRITE and ERASE OR `0x801` (WRITE sets and clears bit 24 around its DMA phases); BLREAD uses `0x77801`; CPU reset uses `0x77001 | CE_mask<<1`. Remaining bits unknown. |
+| `000` | `CTRL0`, R/W | CE mask `[8:1]`; hold `[14:12]`; setup `[18:16]`; read EDO `[30:28]`; DMA path bit 24; CPU FIFO-window bit 25. READ ORs timing with `0x01000801`; WRITE and ERASE OR `0x801` (WRITE sets and clears bit 24 around its DMA phases); BLREAD uses `0x77801`; CPU reset uses `0x77001 \| CE_mask<<1`. Remaining bits unknown. |
 | `004` | `CTRL1`, R/W | Transfer-operation word; codes below. Reset request `0x800`, wait for bit 30, release with `0x80000000`. |
 | `008` | `CMD`, W | NAND command byte; completion is `STATUS` bit 1. |
-| `00c` | `ADDR0`, W | Page operation: `column[15:0] | row[15:0]<<16`; row-only erase/status operations use row directly. |
+| `00c` | `ADDR0`, W | Page operation: `column[15:0] \| row[15:0]<<16`; row-only erase/status operations use row directly. |
 | `010` | `ADDR1`, W | Page row bits `[23:16]`. |
 | `014` | `DATA_SEL`, W | Buffer source/destination selection; table below. |
-| `018` | unnamed, W | `1` before data reads; meaning unknown. |
+| `018` | unnamed, W | `1` before data reads; meaning unknown. Stores 4 bits (mask `0xf`); changes no loopback payload (device test). |
 | `01c` | ECC slot, W | Select local sector buffer 0 or 1. |
 | `024` | unnamed, W | ROM writes zero before reads. |
-| `028` | unnamed, W | WRITE program writes zero. |
+| `028` | unnamed, W | WRITE program writes zero; meaning unknown. A 9-bit word (mask `0x1ff`, `0x1a5` stored); reads 0 after every operation and does not advance with `080` reads (device test). |
 | `02c` | address count, W | Address cycles minus one: page `4`, row-only `2`, ID `0`. |
-| `030` | byte count, W | Transfer bytes minus one: sector `511`; parity `12` or `25`. |
+| `030` | byte count, W | Transfer bytes minus one: sector `511`; parity `12` or `25`. 13 bits stored (mask `0x1fff`). The dedicated DMA ignores it and always moves 512 bytes (`DNUM` 0, 0xf, 0xff, 0x1ff, 0x200, 0x3ff, 0x7ff, 0x1fff: 22 of 22 move 512 bytes; bytes from 512 on are untouched) (device test). Data reads honour it. |
 | `034` | DMA address, W | Bus address for dedicated FMC DMA. The page-list ABI supplies one pointer per 2 KiB chunk. |
-| `038` | DMA control, W | Observed value `7`; bits not decoded. |
+| `038` | DMA control, R/W | Observed value `7`. Bits 12:0 are stored (`0x2007`, `0x80000007`, `0xffffe007` read `7`; `0x1fc7` reads back). Bits 12:6 count up during a transfer (samples `0x7, 0x207, 0x407 ... 0x1e07`, then `0x7`). A DMA completes only with bits 12:6 and bits 5:4 clear (`0`, `3`, `7`, `0xf`); any value with a bit in 12:6 or 5:4 never completes (see the DMA section). Bit 3 set (`0xf`) completes but repeats the first word of every group of four. |
 | `040` | FIFO command, R/W | `0x52` latches ID; `0xc2` latches corrected metadata; `0xc1` loads metadata into ECC. Firmware polls bit 1 for latch completion, bit 0 for load completion. |
-| `048` | event status, R/W1C | Bits 1 command, 2 address, 3 data, 20 DMA, 23 ready poll, 27 ECC data present. `0x0ff00ffe` clears the events the driver uses. Bit 24 is also cleared in status-poll setup; meaning unknown. |
+| `044` | interrupt enable, R/W | 16 bits stored. Routes controller flags to `CS_IRQ` bit 4 (`0x10`) and VIC0 line 20; table below (device test). |
+| `048` | event status, R/W1C | Bits 1 command, 2 address, 3 data, 20 DMA, 23 ready poll, 27 ECC data present. `0x0ff00ffe` clears the events the driver uses. Bit 24 is also cleared in status-poll setup; meaning unknown. Idle value `0xc3000`; bits 19:12 after a data read encode the length (see below); bit 25 marks a DMA/ECC collision and the third unacknowledged back-to-back encode; bit 26 is set after a refused address cycle (device test). |
 | `04c` | NAND status, R | Status byte latched by transfer code `0xca`. |
-| `058` | NAND input route, W | `1` data buffer; `0x10`/`0x20` parity buffers. |
-| `05c` | unnamed, W | `0x200` before the last page DMA; meaning unknown. |
+| `058` | NAND input route, W | `1` data buffer; `0x10`/`0x20` parity buffers. Bits 7:0 of `DATA_SEL` (`014`), not a separate register (device test). |
+| `05c` | unnamed, W | `0x200` before the last page DMA. Bits 15:8 of `DATA_SEL`, read as `014 & 0xff00` (device test). |
 | `060`, `064`, `068` | FIFO words, R/W | READ ID data or 12-byte metadata staging. Only ten metadata bytes are protected; the last two returned bytes are forced to `ff ff`. |
 | `080…` | CPU FIFO window, R/W | Word-wise raw-buffer access while `CTRL0` bit 25 is set. Window capacity not determined. |
 
 Evidence: bootROM `mem:0x200091e8`; `bootloader NandReadOnly.pe+0x4730`,
 `0x4bac`, `0x4fac`, `0x5fc8`; `disk mem:0x0803ed64`, `0x08040148`,
-`0x080546c0`.
+`0x080546c0`; widths, aliases and the interrupt routing are device tests.
+
+### Interrupt enable `044` (device test)
+
+The enable word routes controller flags to `CS_IRQ` (`FMC+0xc0c`) bit 4 and to
+VIC0 line 20 (raw bit 20, `0x100000`):
+
+| operation leaving a flag pending | `FMC_STATUS` then | `CS_IRQ` bit 4 set by `044` bit | VIC0 line 20 follows `044` bit |
+|---|---|---|---|
+| command | `0xc3002` | 0 | 0 |
+| address | `0xc3004` | 0 or 1 | 1 |
+| data read | `0x8041008` | 0, 1 or 2 | 2 |
+| DMA | `0x1c3000` | 11 | 11 |
+| status latch | `0x8c3000` | 0 or 12 | 12 |
+| ECC | `0xc3000` | 11 | none |
+
+With `044` = 0 no flag raises either; with all ones DMA, command and status
+give `CS_IRQ` 0x11 and VIC0 raw `0x100020`, ECC gives `CS_IRQ` 0x11 and no
+line. `CS_IRQ` bit 4 stays set after the flag is acknowledged and after `044`
+is cleared; line 20 drops with the acknowledge. ECC raises no line under any
+of 751 candidate enable words in the ECC and FMC windows. An END with an
+enabled flag pending ends normally. VIC0 bits 5 and 8 and VIC1 bit 22 also
+read pending in the baseline and flap between runs; they are not caused by
+this enable.
+
+### Event flags and `FMC_STATUS` (device test)
+
+Command, address, DMA, ECC and status-latch flags stay set until
+acknowledged (command `048 = 2`, address 4, data 8, DMA `0x100000`, status
+`0x800000`/`0x1800000`, ECC `810 = 1`); reading `048` or `04c` clears nothing.
+After a data read of `L` bytes `048` reads `0x8041008` for `L` = 1..224,
+`0x8014008` for `L` = 255..508 and 256, `0x803c008` for `L` = 511, 512, so
+bits 19:12 encode the length range; a 512-byte DMA gives `0x1c3000`. A latch
+(`FMCTRL1 = 0xca`) that follows a command by fewer than three program
+instructions never sets the latch flag (`048` stays `0xc300a`, `04c` = 0x70);
+three or more give `048 = 0x8c3002` and `04c` = 0xe0 (ready). An address
+cycle issued while a latch flag is held is refused (`048` bit 26 set).
 
 ### Register definitions
 
@@ -94,9 +131,9 @@ From the NAND reference library's controller header (offsets relative to
 #define FMC_ECC_SLOT        0x01c   /* (inf) written 0 before ECC decode: which sector buffer (0/1) the ECC engine reads */
 #define FMC_UNK24           0x024   /* (inf) written 0 before each FIFO read; meaning unknown */
 #define FMC_ANUM            0x02c   /* address cycle count - 1 (4 = 5 cycles for a page address, 0 = 1 cycle READ ID) */
-#define FMC_DNUM            0x030   /* byte count - 1 for the next data phase (0x19 = 26 B parity, 0x1ff = 512 B data) */
+#define FMC_DNUM            0x030   /* byte count - 1 for the next data phase (0x19 = 26 B parity, 0x1ff = 512 B data); 13 bits; ignored by the DMA (always 512 B) (dev) */
 #define FMC_DMA_ADDR        0x034   /* DMA destination (bus address) for the next "DMA out" phase */
-#define FMC_DMA_CTRL        0x038   /* DMA control, 7 (written before every DMA by the ROM; bits not decoded) */
+#define FMC_DMA_CTRL        0x038   /* DMA control, 7 (written before every DMA by the ROM); bits 12:0 stored, 12:6 count during a transfer (dev) */
 #define FMC_STATUS          0x048   /* write-1-to-clear status; bits FMC_ST_* below */
 #define FMC_ECC_CTRL        0x804   /* ECC engine command: writing it starts an encode/decode */
 #define FMC_ECC_RESULT      0x80c   /* ECC result of the last decode: b0 uncorrectable, b[20:16] corrected bit count */
@@ -179,7 +216,7 @@ From the NAND reference library's controller header (offsets relative to
 #define FMSS_CTRL_START_BL      0xffb5u         /* _startFMSS of the bootloader (NandReadOnly.pe+0x5174; polled wait; bit meaning unknown) */
 #define FMSS_CTRL_RESUME        1u              /* ORed in after a pause IRQ */
 #define FMSS_PROG               0xc04   /* bus address of the microcode program */
-#define FMSS_CS_STATUS          0xc08   /* 0 idle, 3, 4 (obs) */
+#define FMSS_CS_STATUS          0xc08   /* 0 idle, 3, 4 (obs); 1, 2, 5, 8, 9, 0xa, 0xb also seen (dev) */
 #define FMSS_CS_STATUS_IDLE     0u
 #define FMSS_CS_STATUS_3        3u              /* accepted as "stopped" after an abort (inf) */
 #define FMSS_CS_STATUS_4        4u              /* needs FMSS_CTRL_ABORT to stop (inf: waiting on an event) */
@@ -189,7 +226,7 @@ From the NAND reference library's controller header (offsets relative to
 #define FMSS_IRQ_PAUSE          (1u << 3)       /* program paused; CPU skips the instruction and resumes */
 #define FMSS_IRQ_MASK           0xdu            /* DONE | FAULT | PAUSE: the bits the CPU looks at */
 #define FMSS_IRQ_ALL            0xffu           /* clear everything (also the microcode prologue value) */
-#define FMSS_C10                0xc10   /* microcode: 1 at start (inf enable) */
+#define FMSS_C10                0xc10   /* microcode: 1 at start; not an enable (dev) */
 #define FMSS_R(n)               (0xc18 + 4 * (n))   /* microcode register file r0..r7 (inf) */
 #define FMSS_SEQ_RESULT         0xc30   /* = r6 at END */
 #define FMSS_SEQ_UECC           (1u << 30)      /* READ: some sector uncorrectable */
@@ -200,8 +237,8 @@ From the NAND reference library's controller header (offsets relative to
 #define FMSS_PC_STEP            8u              /* one microcode instruction = 8 bytes */
 #define FMSS_FAULT_INFO         0xc3c   /* µ: read into r2 by the fault handler (meaning unknown) */
 #define FMSS_FAULT_VECTOR       0xc4c   /* µ: byte offset of the program's fault handler (0x90 / 0x128 / 0x10d0) */
-#define FMSS_C50                0xc50   /* µ: fault handler reads b0 and writes 1 (meaning unknown) */
-#define FMSS_C58                0xc58   /* µ: 4 at program start (inf: event timeout scale) */
+#define FMSS_C50                0xc50   /* event-pending flags on 0x00ff1800 (dev); the handler's write of 1 clears nothing */
+#define FMSS_C58                0xc58   /* µ: 4 at program start; fault routing, bit 2 = take the C4C vector (dev) */
 #define FMSS_CS_BUF_RST         0xc60   /* sequencer buffer reset: 1 = request, 0 = release */
 #define FMSS_CS_BUF_RST_OK      0xc64   /* reads 1 when the buffer reset is done */
 #define FMSS_BUF_CFG            0xc6c   /* buffer mode; _resetFMSS skips the buffer reset handshake when it reads 0x10 */
@@ -236,7 +273,7 @@ From the NAND reference library's controller header (offsets relative to
 #define NAND_CMD_READ_ID        0x90        /* READ ID (microcode READID program, address cycle 0x00) */
 /* ===================== restore-OS write path registers / values (disk mem:0x0803b088 .. 0x08055ef4; microcode, byte-identical on the 5G) ============ */
 #define FMC_DMA_CTRL_ON         7u              /* FMC_DMA_CTRL value written before every transfer (obs) */
-#define FMC_28                  0x028   /* WRITE microcode: 0 before the first page (inf) */
+#define FMC_28                  0x028   /* WRITE microcode: 0 before the first page (inf); 9-bit word (dev) */
 #define FMC_NSTAT               0x04c   /* NAND status byte latched by the microcode status read; b0 = FAIL, b6 = ready (inf) */
 #define FMC_FIFO_DATA           0x080   /* CPU PIO data window = FMC_FIFO_WINDOW (read_no_ecc / write_no_ecc: disk mem:0x080546c0 read, 0x08040148 write, obs) */
 #define FMC_CTRL0_PIO           (1u << 25)      /* set around CPU FIFO access (obs disk mem:0x080546c0 / 0x08040148) */
@@ -288,23 +325,25 @@ set of compound words (`0x1f0e0`, `0xe1`, `0x1000e0`, `0x2a`, `0xe0`, `0x32`,
 
 | Offset | Role | Observed operation |
 |---|---|---|
-| `c00` | Control | `8` stop; `2` abort transition; `0x80000` FMC-reset mode; start `0xffb5` in polled bootloader and `0xfff5` in IRQ-driven restore OS; bit 0 resumes a paused program. |
+| `c00` | Control | `8` stop; `2` abort transition; `0x80000` FMC-reset mode; start `0xffb5` in polled bootloader and `0xfff5` in IRQ-driven restore OS; bit 0 starts or resumes and clears itself (reads `0xffb4` after a run); bit 2 enables the timeout, bits 15:8 count, bits 7:4 prescaler, bits 1, 3, 16, 19 hold (device test; see the instruction-set page). |
 | `c04` | Program bus address | Points to cache-cleaned sequencer instructions, eight bytes each. |
-| `c08` | State | Reset code handles states `0`, `3`, `4`; zero is idle. Names for 3/4 are inferred from transitions. |
+| `c08` | State | Reset code handles states `0`, `3`, `4`; zero is idle. Device test: 1 and 2 running after a fault and in the handler, 3 paused by start-word bit 1, 4 stalled in a wait, 5, 8, 9 transient while running, `0xa` paused by the pause opcode, `0xb` stalled in the event jump. |
 | `c0c` | IRQ W1C | Bit 0 END, bit 2 fault, bit 3 pause. Clear values `0xff`, `0x0d`, `8` occur. |
-| `c10` | unnamed | Common prologue writes `1`. |
+| `c10` | unnamed | Common prologue writes `1`; reads 1 after any start; not an enable (programs run and fault with 0) (device test). |
 | `c18…c34` | R0…R7 | Eight 32-bit sequencer registers, stride four. R6 at `c30` is the completion result. |
 | `c38` | PC | Byte offset within program; CPU adds eight when handling pause. |
 | `c3c` | Fault information | Read by program fault handler; encoding unknown. |
-| `c4c` | Fault vector | Program-relative byte offset of fault handler. |
-| `c50` | Fault acknowledgement | Fault handler writes `1`. |
-| `c58` | unnamed | Common prologue writes `4`; timeout scale (inferred). |
+| `c4c` | Fault vector | Program-relative byte offset of fault handler; taken when `c58` bit 2 is set (device test). |
+| `c50` | Event-pending flags | `0x00ff1800` plus bit 0 command, 1 address, 2 DMA, 4 ECC, 5 status latch; unchanged by a fault; the handler's write of 1 clears nothing (device test). |
+| `c58` | Fault routing | Common prologue writes `4`. Bit 2 sends a timeout to `c4c` (`c5c` = 1); bits 1, 2, 4, 6, 7 stored (read mask `0xd6`); not a timeout scale (device test). |
+| `c14`, `c40`, `c44`, `c48`, `c5c` | Timeout counter, operand latch, timer-wait target, vector flag | Described on the instruction-set page (device test). |
 | `c60`, `c64` | Buffer reset request / acknowledgement | Request `1`, wait acknowledgement `1`, release request `0`. |
 | `c6c` | Buffer reset mode | `0` selects handshake path; `0x10` bypasses it. |
 
-The two start words differ only at bit 6. From IRQ use, that bit probably
-enables the external completion interrupt (inferred); the other start-word
-bits are not decoded. The restore driver binds VIC IRQ 54 in
+The two start words differ only at bit 6. Device tests on the polled engine
+show no effect of bit 6 on outcome or timing and decode the other bits (start,
+timeout enable, count, prescaler, hold; instruction-set page); whether bit 6
+enables the external completion interrupt is not shown. The restore driver binds VIC IRQ 54 in
 `disk mem:0x08054cc8`, ISR `0x0803b2ac`. The polled bootloader needs no IRQ
 setup.
 
@@ -312,8 +351,9 @@ setup.
 
 This layout belongs to the original programs, not to fixed hardware registers.
 CPU and sequencer share the writable words; pointer parameters are advanced in
-place and must be rebuilt for each run. The observed parameter window is `d00…d7c`;
-whether the silicon holds words beyond `d7c` is not established.
+place and must be rebuilt for each run. The parameter RAM is 32 words,
+`d00…d7c`; `d80…dfc` read 0 and are not kept (device test); a pointer
+ignores bits above bit 11.
 
 | Offset | Original READ/WRITE use |
 |---|---|
@@ -343,6 +383,92 @@ eight-byte pair is `{descriptor, row}`, terminated by descriptor zero;
 READ packs four sector-status bytes into a word with the first sector in the
 most-significant byte; in little-endian memory the bytes appear in reverse
 sector order.
+
+## Dedicated DMA behaviour (device test)
+
+- **Completion.** A DMA (event 2, `FMC_STATUS` = `0x1c3000`) completes only
+  with `FMC_DMA_CTRL` bits 12:6 and 5:4 clear. With any such bit set the
+  transfer never completes: the program faults after about 4.25 ms (`CS_IRQ`
+  5), `FMC_STATUS` stays `0xc3000`, and no byte reaches the destination (the
+  destination keeps its fill in 128 of 128 words, all lengths 32, 128, 512).
+  `FMC_CTRL0` bit 24 clear: no data-in DMA moves data and the flag never
+  completes (fault after about 4.26 ms); a data-out DMA with bit 24 clear moves
+  32 bytes and does not complete. A held DMA (bit 24 clear) completes when the
+  bit is set later and goes to the current `034`.
+- **Alignment.** `034` and the source address are used word-aligned-down
+  (offsets 1..3 behave like 0).
+- **Superseding.** Rewriting `034` during a DMA redirects the remainder: the
+  switch occurs after 32, 64, 128, 256, 480 bytes for 0..2, 4, 8, 16, 32
+  instructions of delay (512: none at 64). Rewriting the select (`014`) during
+  an out-DMA switches the source buffer at 8, 32, 44, 120, 232, 452..476, 512
+  bytes for delays of 0, 2, 4, 8, 16, 32, 64 instructions; the first word of
+  the new buffer delivered is its fixed word 0x78. A second out-DMA programmed
+  while the first runs never completes its `wait 2` (fault after 122.6 ms),
+  delivers only 8..48 leading bytes of the first output, and the second output
+  carries the new buffer from word 14..24 onward; the first DMA finishes in
+  17..28 us (slot 0: within 0.5..1.05 us, slot 1: within 1.05..1.9 us of
+  program time for the second DMA to be accepted). A second data-in DMA that
+  supersedes the first completes, buffer 0 exact, buffer 1 losing its first
+  32 bytes to the first input. A DMA left unacknowledged before the next one
+  (`FMC_STATUS` bit 20 set) loses 36..256 leading bytes of the next transfer;
+  acknowledging between them gives exact data.
+- **Data select.** Out-DMA select `0x100`/`0x200` delivers buffer 0/1; other
+  values deliver zero words (the DMA completes). In-DMA with `014` = 1 fills
+  data buffer 0, `0x10` parity buffer 0, and 0, 3, 4, 8, 0x11, `0x40..0x8000`
+  fill no buffer (11 of 13).
+- **DMA with the ECC engine.** A DMA into or out of the slot under a running
+  encode: serial and different-slot use give exact buffers; the same slot
+  keeps 104..136 bytes of the old contents in runs of 4..32 bytes in the first
+  output, sets `FMC_STATUS` bit 25 (`0x20c3000`) and gives a wrong or
+  mixed-source parity when the DMA is in-direction.
+- **FIFO ports.** Sequencer reads of `060`..`068` after `040 = 0x52` return the
+  chip ID bytes (`0x2994d5ec`, then `0xd5ec4134`); `080` returns 0 for data and
+  parity buffers; 128-word writes through `080` leave no tagged word in the
+  buffers.
+
+## Dedicated DMA behaviour (device test)
+
+- **Completion.** A DMA (event 2, `FMC_STATUS` = `0x1c3000`) completes only
+  with `FMC_DMA_CTRL` bits 12:6 and 5:4 clear. With any such bit set the
+  transfer never completes: the program faults after about 4.25 ms (`CS_IRQ`
+  5), `FMC_STATUS` stays `0xc3000`, and no byte reaches the destination (the
+  destination keeps its fill in 128 of 128 words, all lengths 32, 128, 512).
+  `FMC_CTRL0` bit 24 clear: no data-in DMA moves data and the flag never
+  completes (fault after about 4.26 ms); a data-out DMA with bit 24 clear moves
+  32 bytes and does not complete. A held DMA (bit 24 clear) completes when the
+  bit is set later and goes to the current `034`.
+- **Alignment.** `034` and the source address are used word-aligned-down
+  (offsets 1..3 behave like 0).
+- **Superseding.** Rewriting `034` during a DMA redirects the remainder: the
+  switch occurs after 32, 64, 128, 256, 480 bytes for 0..2, 4, 8, 16, 32
+  instructions of delay (512: none at 64). Rewriting the select (`014`) during
+  an out-DMA switches the source buffer at 8, 32, 44, 120, 232, 452..476, 512
+  bytes for delays of 0, 2, 4, 8, 16, 32, 64 instructions; the first word of
+  the new buffer delivered is its fixed word 0x78. A second out-DMA programmed
+  while the first runs never completes its `wait 2` (fault after 122.6 ms),
+  delivers only 8..48 leading bytes of the first output, and the second output
+  carries the new buffer from word 14..24 onward. Programs with enough delay
+  finish in 17..28 us with both outputs exact; the delay needed before the
+  second DMA is accepted lies between 0.5 and 1.05 us for slot 0 and between
+  1.05 and 2.1 us for slot 1. A second data-in DMA that
+  supersedes the first completes, buffer 0 exact, buffer 1 losing its first
+  32 bytes to the first input. Without an acknowledge of the DMA flag between two
+  transfers the first output is exact for only 36 bytes (serial) or 256 bytes
+  (plain), `FMC_DMA_CTRL` reads `0x187` or `0x2c7` afterwards and `FMC_STATUS`
+  keeps bit 20 set (`0x1c3000`); with the acknowledge both outputs are exact.
+- **Data select.** Out-DMA select `0x100`/`0x200` delivers buffer 0/1; other
+  values deliver zero words (the DMA completes). In-DMA with `014` = 1 fills
+  data buffer 0, `0x10` parity buffer 0, and 0, 3, 4, 8, 0x11, `0x40..0x8000`
+  fill no buffer (11 of 13).
+- **DMA with the ECC engine.** A DMA into or out of the slot under a running
+  encode: serial and different-slot use give exact buffers; the same slot
+  keeps 104..136 bytes of the old contents in runs of 4..32 bytes in the first
+  output, sets `FMC_STATUS` bit 25 (`0x20c3000`); an in-direction DMA during the
+  encode can give a parity that matches neither input and a buffer mixing both.
+- **FIFO ports.** Sequencer reads of `060`..`068` after `040 = 0x52` return the
+  chip ID bytes (`0x2994d5ec`, then `0xd5ec4134`); `080` returns 0 for data and
+  parity buffers; 128-word writes through `080` leave no tagged word in the
+  buffers.
 
 ## Initialization and transfer sequence
 
@@ -390,9 +516,11 @@ masked MMIO load `04`, immediate `05`, register move `06`, WAIT `07`,
 AND/OR/ADD/SUB `0a/0b/0c/0d`, nonzero branch `0e`, indirect memory store `11`,
 left/right shift `13/14`, zero branch `17`. Operand details and program
 listings are in the sequencer reference.
-WAIT event 0 is command completion, 1 address completion, 2 DMA, 3 data, 4 ECC;
-12 waits for `(NAND_status & mask) == expected`. Event meanings are inferred
-from the surrounding register accesses.
+WAIT event 0 is command completion, 1 address completion, 2 DMA, 3 data, 4 ECC,
+5 status latch; 11 always passes; 12 passes when
+`(NAND_status & arg & mask) != 0` (device test). Event meanings other than
+5, 11 and 12 are inferred from the surrounding register accesses and agree with
+the pending flags that release them on the device.
 
 READ result R6: bit 30 uncorrectable-sector summary, bit 29 erased-sector
 summary, low 16 bits corrected-count mask. Per-sector bytes are `0…16`
@@ -420,4 +548,10 @@ recovery after power loss are not shown.
 | CPU ready poll and FIFO window | `disk mem:0x0803ed64/0x080546c0/0x08040148` | observed; transfer-word bitfields not decoded |
 | IRQ 54 and interrupt start-word difference | `disk mem:0x08054cc8/0x0803b2ac` | observed; bit-6 meaning inferred |
 | 20 ms bootloader FMC bound | `bootloader NandReadOnly.pe+0x5130` | observed literal and call argument; not a silicon timeout register |
-| Parameter RAM above `d7c` unproven | hardware contract and recorded native-driver failure | observed access boundary; RAM extent not proven |
+| Parameter RAM is 32 words (`d00..d7c`) | `d80..dfc` read 0 and are not kept by CPU or sequencer writes | device test; replaces the earlier unproven extent |
+| `FMC_DNUM` is 13 bits and ignored by the DMA (512 bytes) | 22 of 22 length cases, 10 of 10 buffer-size cases | device test |
+| `FMC_DMA_CTRL` bits 12:0 stored; completion needs bits 12:6 and 5:4 clear; non-completing values deliver no byte | 22 + 23 + 10 + 30 value cases; 15 + 18 non-completion cases (destination untouched in 128 of 128 words) | device test |
+| `058` and `05c` are `DATA_SEL` halves; `018` is 4 bits, `028` 9 bits | 19 alias cases (CPU and sequencer writers identical); width sweeps | device test |
+| `FMC+0x044` routes flags to `CS_IRQ` bit 4 and VIC0 line 20 (per-bit table) | per-bit routing for command, address, data, DMA, status, ECC; three repetitions; 751 ECC candidates raise no line | device test |
+| `FMC_STATUS` bits 19:12 encode the data-read length; reads clear nothing; latch needs three instructions after a command | 33 length cases; 12 clear cases; 16 latch-gap cases | device test |
+| Superseded DMA, held DMA, alignment, data-select, ECC overlap | DMA-cut cases (18 + 32 + 10 + 24), supersede cases (18 + 28), select cases | device test; first-output cut lengths vary with the delay and slot |

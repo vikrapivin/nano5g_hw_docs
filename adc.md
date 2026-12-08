@@ -83,10 +83,35 @@ this to 0..256. The same table is used with and
 without external power. It is a voltage lookup, not a coulomb count. OSOS's UI
 smooths decreases of its 22-pixel bar; increases can jump on a new high sample.
 
+## Device readings
+
+One unit, USB connected (PMU reg `04` = `48`), battery near full, no accessory. Registers `04 05 06 33 34 35 40 44` read `48 01 32 12 7c e1 00 66` in every sample of every log (reg `40`
+was `00` before and after and was restored by the logger; the logger wrote only `40`). Raw values are the 10-bit results:
+
+| Channel (code) | Samples | Raw min / median / max | Distinct values | Converted by the formulas above |
+|---|---:|---|---|---|
+| VBAT (4) | 100 | 829 / 830 / 830 | 830 (61), 829 (39) | 4121 mV (4119 for 829) |
+| NTC (2) | 100 | 201 / 203 / 206 | 203 (49), 204 (37), 205 (8), 206 (3), 202 (2), 201 (1) | 9,800..10,040 ohm, 9,900 at the median |
+| charge current (1) | 100 | 1 / 2 / 2 | 2 (55), 1 (45) | 0 mA (the 8-bit result is 0) |
+| IBAT_OUT part (5) | 100 | 78 / 79 / 81 | 79 (49), 80 (39), 81 (8), 78 (4) | |
+| IBAT_OUT part 2 (0xe) | 100 | 74 / 75 / 81 | 75 (42), 76 (24), 74 (13), 77 (9), 79 (5), 80 (4), 78 (2), 81 (1) | discharging pair 0..13 mA, mean 7 mA |
+| IBAT_IN part (0xd) | 100 | 74 / 76 / 80 | 75 (40), 76 (32), 77 (12), 74 (8), 79 (3), 80 (3), 78 (2) | |
+| IBAT_IN part 2 (0xf) | 100 | 74 / 76 / 80 | 76 (47), 75 (27), 77 (7), 74 (7), 79 (6), 80 (5), 78 (1) | charging pair 0 mA in 71 samples, 1..9 mA in 29 |
+| ACC_ID (3, bit 5) | 20 | 1023 / 1023 / 1023 | 1023 | 2397 mV (full scale) |
+| DP/DM monitor (6) | 20 | 133 / 135 / 136 | 134 (6), 135 (7), 136 (6), 133 (1) | 786..800 by the calibrated formula with the trim byte `bb` = `0x88` read from the PMU (inferred; unit as in the formula) |
+| DP/DM monitor 2 (7) | 20 | 0 / 0 / 0 | 0 | 155 by the same formula |
+
+The 100-sample log ran 20 ms per sample (sample times 0.3 ms to 1980.1 ms): seven conversions plus eight register reads per sample took 1.99 s in all. The ACC_ID and DP/DM logs ran 100 ms per sample for 20 samples
+(the ACC_ID log with the 80 ms settle before its conversion).
+
+Conversion time as seen by the poll loop (control write to the result being ready), per conversion: 249 to 3303 µs. The minimum of 249..252 µs fits an initial wait of 250 µs; the medians are 268 to 304 µs; 1 poll was enough in 76..88 % of the
+100 conversions of a channel, 2 polls in 11..24 %, 3 or 4 in at most 2 %. The slowest were 3303 µs (IBAT_OUT part 2), 2801 (NTC), 2753 (VBAT), 2695 (IBAT_IN part 2) and 0.65 to 0.70 ms for the other three channels, single outliers. Since one or two polls
+usually suffice, the converter is probably faster than the software loop resolves (inferred).
+
 ## Unknown
 
-ADC reference accuracy, impedance/loading, temperature calibration, conversion
-time, reg 44 bits, error-state behavior, the channel-0 flag-bit-8 capture
+ADC reference accuracy, impedance/loading, temperature calibration, the converter's own conversion
+time (only the software poll time was measured), reg 44 bits (reads `0x66`), error-state behavior, the channel-0 flag-bit-8 capture
 (`b3/b9/ba`), channel code 0 and the OSOS packed service arguments. The software
 poll count is not the converter's conversion time.
 
@@ -100,4 +125,5 @@ poll count is not the converter's conversion time.
 | Control byte layout, 11 driver channels, result registers | `bootloader DxeD1759.pe+0xac8/+0xb9a/+0xbb0..0xc0a`; `diag TestADC.pe+0x15d0` | observed |
 | Channel names, current-pair and NTC/ACC_ID formulas | `diag TestADC.pe+0xc0c..0xf14`, `+0x1728..0x1a00` | observed (constants); NTC bias inferred |
 | Calibrated read with trim reg `bb` | `bootloader DxeD1759.pe+0xc98..0xd4e` | observed |
+| 700 conversions on seven channels, 20 ACC_ID and 40 DP/DM conversions, 1..4 polls each, 249..3303 µs by the software poll; VBAT raw 829/830, NTC 201..206, ACC_ID 1023, DP/DM 133..136 and 0 | device test (USB connected, battery near full) | device; the converter's own time not measured |
 | Voltage jump allowed by original display code | original display code | dynamic analysis (original display code executed with controlled inputs); not an analog test |

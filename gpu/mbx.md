@@ -25,15 +25,17 @@ routine and data item in the image. It does not describe the vertex processor
 11. [Memory the core needs](#11-memory-the-core-needs)
 12. [One frame as register traffic](#12-one-frame-as-register-traffic)
 13. [Scene words in window A](#13-scene-words-in-window-a)
+13a. [Textures](#13a-textures)
+13b. [Drawing state on the device](#13b-drawing-state-on-the-device)
 14. [Command queue and worker threads](#14-command-queue-and-worker-threads)
-15. [Unknowns](#15-unknowns)
-16. [Finding ledger](#16-finding-ledger)
+15. [Presentation: from the swap to the panel](#15-presentation-from-the-swap-to-the-panel)
+16. [Unknowns](#16-unknowns)
+17. [Finding ledger](#17-finding-ledger)
 
 Evidence words: **observed** = read from the image (code or data);
-**emulated** = the original instructions executed under a CPU emulator with
-controlled inputs; **inferred** = an interpretation of observed facts. No
-statement on this page is a device measurement: no MBX register has been read
-on hardware.
+**executed** = the original instructions executed with
+controlled inputs (dynamic analysis); **inferred** = an interpretation of observed facts; **device test** =
+a measurement on one unit (core type 2). A statement is a device measurement only where it says so.
 
 ## 1. How the MBX works
 
@@ -202,6 +204,24 @@ Every routine and data name used on this page. `mem` is the run-time address, `f
 | `EGL_QuerySurfaceDescriptor` | `0x0819a25c` | `0x1c8ad8` | surface size, format code, stride |
 | `EGL_PixelEnumToKind` | `0x0824b464` | `0x279ce0` | OS pixel enum to pixel kind |
 | `VGP_OutputSelection` | `0x08209f38` | `0x2387b4` | builds the output word (section 13) |
+| `EGL_SwapBuffers` | `0x08332768` | `0x360fe4` | swap: flush request, then post the frame |
+| `GLES_SwapFlush` | `0x0831a7fc` | `0x349078` | GL side of the swap |
+| `GL_QueueFlushRequest` | `0x081a12f0` | `0x1cfb6c` | queues the swap to the flush thread |
+| `MBXFlushQueue_PushSwap` | `0x082eb8d4` | `0x31a150` | flush-thread queue entry, waits |
+| `EGLWindow_PostFrame` | `0x082ebb7c` | `0x31a3f8` | window vtable +0x18: flip command |
+| `MBX_SubmitFlipCommand` | `0x0823b02a` | `0x2698a6` | command {0x10, state, window, frame} |
+| `EGLWindow_DeliverFrame` | `0x082d92c6` | `0x307b42` | window vtable +0x28: frame to the display sink |
+| `DispNative_PresentFrame` | `0x0833a098` | `0x368914` | native display sink |
+| `DispMgr_PresentFrame` | `0x08258908` | `0x287184` | display manager |
+| `DispClcd_PresentFrame` | `0x082917a4` | `0x2c0020` | CLCD driver: pending frame |
+| `DispClcd_ProgramRegs` | `0x081f0e40` | `0x21f6bc` | CLCD layer registers (frame address) |
+| `DispClcd_IrqBody` | `0x0829cd02` | `0x2cb57e` | CLCD interrupt: panel update |
+| `LcdPanel_BeginGram` | `0x082ae27c` | `0x2dcaf8` | 0x38300080 bracket, panel window |
+| `DispClcd_ReleaseTask` | `0x08291960` | `0x2c01dc` | shown frame, release the old one |
+| `EGL_CreateDisplayBufferPool` | `0x083344c0` | `0x362d3c` | window frames at eglInitialize |
+| `DispMgr_CreateFramePool` | `0x08212e0e` | `0x24168a` | frame pool, two frames |
+| `FrameBuf_Ctor` | `0x0832e900` | `0x35d17c` | frame object over the GKPrivate heap |
+| `MBX_AddrToDevice` | `0x082cb9a0` | `0x2fa21c` | CPU address to device address (page table) |
 
 ### Data
 
@@ -239,10 +259,15 @@ field at state `+0x1c`, which is zero on the analysed path. The mapping calls
 `osos mem:0x08249214` and `0x08249216` are both `bx lr`, so the physical
 addresses are used directly.
 
-The words at `0x3d500400`/`0x3d500404` are also written by the boot ROM at the
-end of its SDRAM set-up (`0x3d500400 = 7`). Their block is not identified; the
-fact that both the SDRAM set-up and the MBX bring-up write them suggests a bus
-or memory-arbiter setting (inferred).
+The word `0x3d500400` is also written (= 7) as the last store of the SDRAM
+set-up in the bootloader's PreEfi stage (`bootloader mem:0x2200b5be`) and in
+the DFU loader's restore variant; the boot ROM and the restore OS never touch
+it, and `0x3d500404 = 0` is written only by the MBX bring-up. Nothing reads
+either word. The block is not identified; that the SDRAM set-up and the MBX
+bring-up both write it suggests a bus or memory-port setting (inferred). The
+clock table names three bus clocks next to the MBX ones: `AXI-video` (id
+`0x36`, `0x3c500068` bit 14), `AXI-spine` (`0x37`, bit 13) and `XMC` (`0x38`,
+bit 12) (`mem:0x08444efc`).
 
 ## 5. Clocks
 
@@ -403,12 +428,14 @@ part of an ordered list of offset/value pairs by `MBX_WriteRegisterPairs` (`mem:
 | `0x3b00085c` | `0x80` after reset; geometry start keeps bits `0x388` | reset, `MBX_BeginTargetGeometry` |
 | `0x3b000f00` | identity, form 2: top byte 1, bits 23:16 core type, bits 15:0 revision | `MBX_ReadIdentity` `mem:0x08299ff4` |
 | `0x3b000f10` | identity form 2: major (23:16) and minor (15:8) | same |
-| `0x3b000fe0`, `fe4` | part number: `(fe0 & 0xff) | (fe4 & 0xf) << 8` | same |
+| `0x3b000fe0`, `fe4` | part number: `(fe0 & 0xff) \| (fe4 & 0xf) << 8` | same |
 | `0x3b000fec` | revision (form 1) | same |
 | `0x3b000ff0`–`ffc` | component ID bytes; together `0xb105f00d` selects form 1 | same |
 
 Identity form 1 accepts part `0x910` (core type 1) and `0x930` (core type 2);
 any other part fails bring-up. Form 1 sets major/minor to 1/2.
+
+On the device `+0xf00` reads `0x01020003` and `+0xf10` reads `0x01010504`: form 2, core type 2, revision 3, major 1, minor 5; `+0xfe0..+0xffc` read 0 (device test; [registers](registers.md#identity)).
 
 ### Parameter memory
 
@@ -433,16 +460,19 @@ registers and command words above is a **device address** in a 32 MiB space
 | Address | Use |
 |---|---|
 | `0x3b001000`–`0x3b00101c` | directory: physical address of the page table for each 4 MiB of device space (8 entries) |
-| `0x3b001020` | control: bit 0 enable; bit 8 starts a page flush; bit 24 set while the flush runs |
-| `0x3b001024`, `0x3b001028` | first and last device page (address >> 12) of a flush |
+| `0x3b001020` | control: bit 0 enable; bit 8 starts a page flush (reads back 0); bit 16 reads set after the first enable and flush; bit 24 read set after the flush `0x1024 = 0`, `0x1028 = 0x2000` and stayed set for 100 ms (not a busy flag), and was cleared by the next flush with any page numbers (device test) |
+| `0x3b001024`, `0x3b001028` | two page numbers (address >> 12) written before each flush. The OS routine `mem:0x082acd74` writes the device page to `0x1024` and the physical page to `0x1028`, once per mapped 4 KiB page. **Unclear** (GPU-Q24): the device test below wrote the first and last device page of a range instead; the hardware meaning of the two registers is not established. Device test: the forms `5/5`, `0/0x1fff`, `0x100/0x1ff` and `0x100/0x100` were all accepted and each left `0x00010001`; a page-table entry changed without a flush was not seen by the next frame; after the flush `0x100/0x100` the original page stopped receiving pixels and the new page read zero ([capabilities](capabilities.md#7-parameter-memory-page-table-and-address-space)). |
 
 Each page table has 1024 entries, one per 4 KiB page; an entry is the physical
 address of the page (inferred: no flag bits seen). `mem:0x082ace28` writes the
 eight directory words (literal table `mem:0x084526e8`) and switches bit 0 off
-and on; `mem:0x082acd74` flushes after each mapping (first and last page, bit 8,
-then polls until bit 24 clears, retrying up to 100 times). The OS hands out
+and on; `mem:0x082acd74` flushes after each mapped page (two page numbers, bit 8,
+then polls until bit 24 clears, retrying up to 100 times). On the device (device test) the control word read 0 before; after
+all eight directory words were set to one page table, bit 0 switched off and on, pages 0 to `0x1fff` flushed with bit 8 and 1 ms waited,
+it read `0x01010001`: bit 8 had cleared, bits 16 and 24 read 1, and bit 24 had not cleared within the 1 ms; GPU accesses through the
+table then worked (frames below). The OS hands out
 device pages from a running counter starting at 0 (`mem:0x08294b34`) and
-rejects an allocation ending above `0x2000000`. CPU buffers are used through the
+panics when it passes `0xbfffff` (12 MiB). The allocator separately rejects a chunk whose device range ends above `0x2000000` (`mem:0x082cf768`), and the address translation `mem:0x082cb9a0` handles only CPU addresses `0x08000000`..`0x0bffffff`. CPU buffers are used through the
 uncached alias (`ptr | 0x80000000`); the physical address is the pointer
 without bit 31.
 
@@ -474,8 +504,7 @@ code path, and anti-aliasing and the depth buffer change individual fields.
 `MBX_BeginTargetGeometry` (`mem:0x082c1a88`) then edits some fields per draw.
 Symbols: **X**, **Y** = padded tile counts across and down (render target
 `+0x0c`, `+0x10`); **W**, **H** = surface width and height in pixels;
-**AA** = the super-sampling switch at GL context `+0x15cc` (its writer is not
-found); "list" = the current tile list (`target+0x30 + 4 · buffer index`).
+**AA** = the super-sampling switch at GL context `+0x15cc` (copied from byte `+0x1c` of a global attribute record at `mem:0x086d135c` by `mem:0x082ceba6` when a GL context is created; the record's default is 0, no other writer found); "list" = the current tile list (`target+0x30 + 4 · buffer index`).
 
 **Geometry registers** (the first six are written as pairs, `0x85c` directly):
 
@@ -541,9 +570,9 @@ hardware state record. In order, it:
 
 | Bit | Acknowledge written to `0x3b000134` | Action | Meaning |
 |---|---|---|---|
-| `0x20` | `0x20`, written first by the helper | `MBX_EventParamExhausted` (`mem:0x0829a21c`): pumps the command rings, marks the current job's slot state 2 | parameter memory full, job continued as a partial render (inferred) |
+| `0x20` | `0x20`, written first by the helper | `MBX_EventParamExhausted` (`mem:0x0829a21c`): pumps the command rings, if no render is running, requests a growth buffer and marks the target's list state 2; during a render it sets a flag that restarts geometry after the render | parameter memory full, job continued as a partial render (inferred) |
 | `0x400` | `0x400` | `MBX_Event400` (`mem:0x0829a0b4`): calls method 0 of a listener object held by a lazily created singleton (`mem:0x0825bd90`, object at `+0x74`) | notification to a listener; which event is not established |
-| `0x10` | `0x10` | `mem:0x0829a1b8`, or queue/context bookkeeping | geometry done: tile lists ready |
+| `0x10` | `0x10` | `mem:0x0829a1b8`; with a dummy flush pending, only sets the geometry-done flag | geometry done: tile lists ready |
 | `0x4` | `0xc` | state `+0x80 = 1` | first half of render done |
 | `0x40` | `0x40` | state `+0x84 = 1` | second half of render done; also the parameter set-up completion |
 | (both above) | | clears both flags, calls `mem:0x0829a0c0` | render done |
@@ -573,7 +602,7 @@ final bus-word writes.
    polarity `+0x00 = 1`, reset polarity `+0x04 = 1`, `+0x08 = 2`, `+0x2c`,
    `+0x30`, `+0x34 = 1`; allocate two bookkeeping blocks (`0x1c` and `0x20`
    bytes) and five locks.
-2. Turn the clocks on (section 5).
+2. The three clocks are already on: the caller (`DispMgr_InitMbxServices`, `mem:0x081af724`) opens the gates with `MBX_PowerClocks(0)` (`mem:0x0824d862`, section 5) before bringing up the services and closes them afterwards; the device-initialisation routine itself makes no clock call.
 3. Store the addresses: registers `0x3b000000` size `0x4000`, windows A, B, C
    size `0x200000` each, memory base `0x0a000000` at state `+0x110`.
 4. Read the identity (section 8). Core type 1 or 2 sets the tile geometry at
@@ -619,7 +648,7 @@ buffer (16 KiB aligned).
 
 `MBX_ProgramParameterMemory` (`mem:0x082df920`, `file+0x30e19c`) clears event `0x40`, masks
 its interrupt, writes the six registers in section 8, spins until status bit
-`0x40` is set, acknowledges it and restores the mask.
+`0x40` is set, acknowledges it and restores the mask. On the device (device test) status bit `0x40` appeared after the six register writes in both runs that did the set-up (a seed page and 31 further pages, a 16 KiB page table of 1,024 entries).
 
 ### Render target
 
@@ -677,6 +706,27 @@ computed from the padded dimensions (`mem:0x082e9898`).
    `0x40`); the handler then calls `mem:0x0829a0c0`. The finished image is in
    the frame buffer whose address went into `0x3b00065c`.
 
+**Frames on the device (device test).** Frames of 32 x 16 and 64 x 32 pixels in format `0x14` were run with the register order above
+(new context, geometry registers, scene words, `0xf0000000`, render pairs, tile plan and parameter memory built as for core type 1 although
+the unit reports type 2). The status values are also listed in [registers](registers.md); in every completed frame
+the new-context wait ended with status `0x100`, the geometry wait with `0x10` and the render waits with `0x4c`. Results:
+
+- An empty scene (no primitive) with clear colour `0x80c04020` left the frame buffer all zero in formats `0x14`, `1` and `0x13`.
+- A 2-D solid quad (state word 0 `0x22200f80`, `0x22200e80` or `0x22200e00`, vertex colour `0xff3366cc`, rectangle (8, 4)-(40, 28)) drew no pixel.
+  The same scene sent after the stage-11 pass-through program had been uploaded (four instructions in slots 101..104,
+  constant base `0x50`, constants `c84 = (7, 256/255, 7, 7)`) filled the rectangle exactly: 768 pixels, none outside, each `0xffcc6633`.
+  The 32-bit frame-buffer word holds A in bits 31:24, B in 23:16, G in 15:8 and R in 7:0 (bytes R, G, B, A in memory).
+- A 3-D quad through a pass-through program (`mov o0, v0`, `mov o1, c0` with `c0 = (0.2, 0.4, 0.6, 0.8)`; clip-space corners at +-0.25, +-0.5
+  and +-0.75, z 0.5; viewport block x offset `w/2`, x scale `w/2`, y offset `h/2`, y scale `-h/2`, depth 0.5 and 0.5) drew `0xcb986633` and
+  covered exactly the rectangle the viewport formulas give (section 13) on 32 x 16 and 64 x 32 targets, for both tile plans (the
+  core-type-1 plan with macro tiles and the core-type-2 plan with one macro tile): for example x 12..19, y 6..9 for +-0.25 on 32 x 16
+  (32 pixels), x 4..27, y 2..13 for +-0.75 (288 pixels), x 8..55, y 4..27 for +-0.75 on 64 x 32 (1,152 pixels). Quads centred at (+-0.25, +-0.25),
+  viewport scales halved and doubled (the doubled one larger than the target, clipped to it) all matched. This holds when the state packet
+  carries exactly the words its mask selects (section 13). A packet with one extra zero word between the attribute layout and the
+  viewport block is accepted and the frame completes, but the six viewport words are then read one word late and the quad covers
+  a quarter of the area (half the width and half the height) against the lower left corner (72 of 288 and 288 of 1,152 pixels), with a
+  scale-halved quad drawing twice that and a quad that would overflow the target drawing nothing.
+
 ## 13. Scene words in window A
 
 Every word for window A passes through two identical copy loops,
@@ -696,15 +746,18 @@ The top four bits of a packet's first word select its kind:
 **Output word** (GL context `+0x114`, built by `VGP_OutputSelection`,
 `mem:0x08209f38`): bits 31:28 = `0xb` for 2-D draws, `0xf` for 3-D; bits 25:20 =
 the six user clip-plane enables; bits 19:16 = index of the lowest set output
-bit; bits 15:0 = the output mask (which vertex-program outputs the tile
-accelerator takes).
+bit; bits 15:0 = the stage-enable mask of the vertex program (bit n runs stage
+n: `0xf0020004` runs stage 2, the 2-D `0xb00b0800` runs stage 11, the
+pass-through).
 
 **Header payload** (GL context `+0x110`): bits 15:0 = polygon offset units
 (`min(|units|, 0xffff)`) and bit 16 their sign, set only with
 GL_POLYGON_OFFSET_FILL (`mem:0x082c1624`); bits 18/19 = cull and front-face
 selection from GL cull mode, front face and the display orientation
 (`mem:0x082c23a4`); bit 19 also picks the point-sprite corner table; the OS's
-2-D draws keep only bit 27. Bits 17, 20–26 and 28–31 have no writer.
+2-D draws keep only bit 27. Bit 17 is set by the first context bind (the word starts as `0x20000`,
+`mem:0x082c0a86`), so 3-D draws normally carry `0x20000`; bits 20–26 and 28–31
+have no writer.
 
 **State word 0** (GL context `+0xe4`, `VGP_BuildStateWords` `mem:0x082c107c`):
 
@@ -727,9 +780,29 @@ selection from GL cull mode, front face and the display orientation
 **State word 1** (`+0xe8`): bits 31:29 alpha function, 28:21 alpha reference;
 bits 20:0 a per-texture-unit combiner constant. **Texture blocks** (`+0xec`,
 `+0xf8`, three words each) carry size/format, address >> 7 and a combiner
-word. **Block at `+0x394`** (six words): `+0x3a4`/`+0x3a8` are the depth-range
-offset and scale; the first four are inferred to be the x and y viewport offset
-and scale (vertex-program constant 101 holds 1/`+0x398` and 1/`+0x3a0`).
+word. **Viewport block** (`+0x394`, six words, state mask bit 7; built by
+`mem:0x0825a8c4` from the box glViewport (`mem:0x08142b6c`) stores at
+`+0x37c`–`+0x388`): x offset, x scale, y offset, y scale, depth offset, depth
+scale. For the normal orientation (target kind 0, GL context byte `+0x1534`)
+they are `x + w/2`, `w/2`, `H − (y + h/2)`, `−h/2` with H the target height:
+`[120, 120, 188, −188]` for a 240 × 376 target (Apple's routine run with
+controlled inputs). Kinds 1 and 2 negate the x scale, kind 4 drops the y flip, and kinds
+1 and 3 swap x with y; there is no half-pixel bias. Vertex programs output clip
+coordinates and none divides by w, so the divide and this mapping happen in the
+hardware (inferred).
+
+**State packet word count (device test).** The words that follow the mask word are exactly those its bits select, in bit order: with
+mask `0xb3` (bits 0, 1, 4, 5, 7) they are state word 0, state word 1, clip rectangle, attribute layout and the six viewport words, ten in
+all. The unit does not skip an unexpected word: one extra zero word before the viewport block shifts the block by one (x offset read as 0,
+x scale as `w/2`, y offset as `w/2`, y scale as `h/2`, depth offset as `-h/2`), which reproduces every drawn rectangle of the shifted
+case (quarter-size quads at the lower left corner, quads off to the upper right invisible, the halved-scale quad twice as large, the
+doubled-scale quad invisible). With mask `0xf3` (bit 6 set) and the `+0xe0` word, streamed as 0, between the layout and the viewport
+words, the quad is also exact, with one difference: a quad extending past every edge of a 64 x 32 target left rows 24..31 undrawn
+(1,536 of 2,048 pixels) where the mask without bit 6 covered the whole target, so the `+0xe0` word is read by the unit. Pixel edges
+of the quads sat on whole pixels; the coverage rule for fractional edges was not measured.
+
+`+0xe0` (state mask bit 6) has no writer and is streamed as 0. State word 0 bit
+21 is a constant 1 (set at initialisation and in every 2-D word).
 
 **Seed control words** (`mem:0x082c0fc0`, once per target flush), patched into
 the parameter-memory seed before each render:
@@ -756,9 +829,277 @@ quad.
 
 **Vertex processor.** There is no register or bit that bypasses the VGP Lite
 (bounded: the state flush, output selection and every 2-D draw path). The 2-D
-draws send screen-space positions and rely on the vertex program already
-loaded; piece 58 is a complete pass-through program (described with the VGP
-Lite instruction set).
+draws send screen-space positions and enable only stage 11, whose resident
+piece passes position, colour and texture coordinates through.
+
+## 13a. Textures
+
+GL entry points (GL function table `mem:0x08534ec0`, slot n at `+4n`):
+glTexImage2D slot 134 (`mem:0x08334de0`), glTexSubImage2D 138
+(`mem:0x0833593c`), glCompressedTexImage2D 24 (`mem:0x08336fe8`),
+glBindTexture 6 (`mem:0x08335110`), glActiveTexture 2 (`mem:0x083356cc`),
+glTexParameter 135–137 (core `mem:0x081a17c4`), glPixelStorei 104
+(`mem:0x083353f8`, also the client-storage extension `0x85b2`).
+
+**Storage.** Each level keeps a linear CPU copy; on first use the OS converts
+it into the device image (`mem:0x082c1648` → `mem:0x082cf230`) in the
+"Texture Memory" arena (128-byte aligned; device address = allocation
+record `+8`). The device image is in **Morton order with y as the lowest bit**
+(`mem:0x082e0c2e` 32 bpp, `0x082e0b7c` 16 bpp, `0x082e0a02` 8 bpp; index
+`mem:0x081d8e76`: y on even bits, x on odd bits, the longer dimension's extra
+bits appended); mip levels follow largest first; textures smaller than 8
+texels are replicated up to 8. PVRTC, non-power-of-two and client-storage
+textures are linear with a stride field instead.
+
+**Formats** (texture word 0 bits 17:14):
+
+| Code | Format | Code | Format |
+|---:|---|---:|---|
+| 0 | ARGB1555 | 6 | ARGB8888 |
+| 1 | RGB565 | 8 | PVRTC 2 bpp |
+| 2 | ARGB4444 | `0xe` | PVRTC 4 bpp |
+| 4 | LA88 | `0xc`, `0xf` | YCbCr, two byte orders |
+| 5 | A8 or L8 | | |
+
+GL RGB/RGBA unsigned-byte images are stored as xRGB8888/ARGB8888 or
+RGB565/ARGB4444 depending on the draw surface (`mem:0x082e0ce0`); paletted
+formats are expanded to 16 or 32 bits.
+
+**Texture unit block** (state words at GL context `+0xec` unit 0, `+0xf8`
+unit 1; state mask bits 2 and 3):
+
+| Word | Bits | Content |
+|---|---|---|
+| 0 | 31:30, 29:28 | wrap S, wrap T: 0 repeat, 2 clamp |
+| 0 | 27:24, 23:20 | log2(width) − 3, log2(height) − 3 |
+| 0 | 17:14 | format (table above) |
+| 0 | 12:9 | mip field (`0xb` by default) |
+| 0 | 8:5 | colour mask |
+| 1 | 24:0 | device address >> 7; in stride mode `(width >> 4) << 18` |
+| 1 | 28:25 | level-of-detail bias |
+| 1 | 29, 30, 31 | nearest mip, trilinear, linear (minification and magnification share bit 31) |
+| 2 | 31:0 | texture-environment descriptor from the table at `mem:0x0843e8b4`, indexed by unit, format class and environment mode; its bit fields are not decoded |
+
+Non-power-of-two textures are accepted below 16 texels as powers of two and
+from 16 as multiples of 16; the rectangle-texture target (`0x84f5`) is level 0
+only, nearest or linear, clamp only. The point-sprite coordinate replacement is
+per-unit state, not part of these words.
+
+**Texture sampling on the device (device test).** An 8 x 8 texture (texel `(x, y)` = R `32x+16`, G `32y+16`, B `0x80 + 8((x+y) & 7)`, A `0xff`)
+in Morton order, nearest filtering, clamp, sampled by the 2-D textured quad (vertex colour white, stage 11 resident, state word 0 `0x22224e80`)
+drew the rectangle (8, 4)-(40, 28) with 64 distinct texels in ARGB8888 (format 6), RGB565 (1), ARGB1555 (0) and ARGB4444 (2); texel `(7, 0)`
+gave the frame-buffer word `0xfff01000` (R lane 0, G lane `0x10`, B lane `0xf0`), texel `(0, 7)` gave `0xff10f000`, texel `(5, 3)` gave
+`0xffb07000` in ARGB8888 (ARGB1555 `0xfff71000`, `0xff10f700`, `0xffb57300`; ARGB4444 `0xffff1100`, `0xff11ff00`, `0xffbb7700`; the
+smaller formats give the expanded 5- or 4-bit values). Sweeping one texel component over 0..255 with the others fixed (ARGB8888, 4 sweeps
+of 64 texels): the texel's red value is delivered exactly (256 of 256) to the B lane (bits 23:16), its green value exactly to the G lane
+(bits 15:8), and neither its blue value nor its alpha value changes any lane: the R lane (bits 7:0) stays 0 for every blue and alpha
+value (including blue 255) and the alpha lane stays `0xff` for texel alpha 0..255. The blue component is therefore not delivered by the
+2-D textured path with the texture word and environment word of the OS blit (colour-mask field 1, environment word `0x86086610`); the
+colour-mask field and the environment word, varied in the next paragraph, account for it. LA88 (L in the red position) fills B lane and G lane with the luminance
+(texel `(7, 0)` gave `0xfff0f000`, 8 distinct values over the grid) and again leaves R lane 0; A8 gave one value, `0xffffff00`, for every
+texel (the alpha value does not appear as a gradient). State word 0 `0x22224f80` drew nothing.
+
+**Colour-mask field and environment word (device test).** The same ARGB8888 texture and quad with texture word 0 bits 8:5 (colour mask) set to every value 0..15 and the environment word
+(texture word 2) at the OS value `0x86086610`, one frame per value: each of the four bytes of the texel arrives in the same byte of the frame-buffer word (texel byte 0 = blue in the R lane, byte 1 = green in the G lane,
+byte 2 = red in the B lane, byte 3 = alpha in the alpha lane; 64 of 64 texels exact for the three colour bytes), and **bit n of the colour mask removes byte n**: the byte reads 0 when its bit is set.
+
+| Colour mask | R lane, bits 7:0 (texel blue) | G lane (texel green) | B lane (texel red) | alpha lane |
+|---:|---|---|---|---|
+| 0 | delivered | delivered | delivered | `0xff` |
+| 1 (the OS value) | 0 | delivered | delivered | `0xff` |
+| 2 | delivered | 0 | delivered | `0xff` |
+| 4 | delivered | delivered | 0 | `0xff` |
+| 8 | delivered | delivered | delivered | 0 |
+| 3, 5, 6, 7, 9..14 | each lane whose bit is set reads 0, the others as in the first rows | | | |
+| 15 | nothing drawn (completed, 0 pixels) | | | |
+
+The blue (R lane) byte that was missing in every earlier textured frame is therefore the byte the OS value 1 of the colour mask masks; with mask 0 it is delivered exactly. The target was zero before the frame, so
+whether a masked byte is written as 0 or left unchanged was not separated.
+The test texture has alpha `0xff` in every texel, so the alpha lane `0xff` with mask bit 3 clear does not show that the texel alpha arrives (the earlier sweep of texel alpha 0..255 under the OS environment word left the lane at `0xff`).
+Environment word (texture word 2) with colour mask 1, one nibble at a time (nibble 0 is bits 3:0) set to 0 or `f`, the OS value being `0x86086610`:
+
+| Change | Result against the OS word |
+|---|---|
+| nibble 0 = `f` | alpha lane `0x80`; colour lanes unchanged |
+| nibble 1 = `f` or nibble 2 = `f` | alpha lane 0; colour lanes unchanged |
+| nibble 1 = 0, nibble 2 = 0, nibble 3 = 0, nibble 6 = 0 | same as the OS word |
+| nibble 3 = `f` | G and B lanes: 5 distinct values (half of the pixels `0xff`), no longer the texel values |
+| nibble 4 = 0 | G and B lanes `0xff` in every pixel |
+| nibble 4 = `f` | G and B lanes: 4 distinct values |
+| nibble 5 = `f`, nibble 6 = `f`, nibble 7 = 0 | G and B lanes 0 |
+| nibble 7 = `f` | G and B lanes `0xff` |
+| whole word 0 | G and B lanes `0xff`, alpha `0xff` |
+| whole word `0xffffffff` | G and B lanes `0xff`, alpha `0xff` |
+| seed word `0xd6887610` of the 3-D path | as the OS word |
+
+(R lane 0 in all of these because colour mask 1 was used.) The environment word therefore selects how the colour lanes are formed from the texel (nibbles 3..7) and the alpha lane from
+constants (nibbles 0..2 with a texel alpha that never varied): decoding of the nibble values beyond these single-nibble results was not done.
+
+Wrap: with wrap code 0 (repeat) and texture coordinates 0..2 the 8 x 8 texture repeated exactly over the quad (16 x 16 sampled points
+equal modulo 8); code `0xa` (clamp) is the default of the other runs. Linear filtering (word 1 bit 31) changed the sampled values at the
+three probe texels (texel `(0, 7)` gave `0xff14f000` instead of `0xff10f000`) while the quad still drew all 768 pixels.
+
+Mip levels: a 16 x 16 ARGB8888 texture with levels 16, 8, 4, 2, 1 each filled with its own colour, drawn on an 8 x 8 pixel quad
+(minified by 2): mip field off (word 1 bits 30:29 = 0) showed level 0 over all 64 pixels; bit 29 (nearest mip) showed level 1, the
+level the 2 : 1 minification selects, over all 64 pixels; bit 30 alone (trilinear) did not complete (geometry finished with status
+`0x10`, then the render-done status never appeared within 200 ms); bits 30 and 29 together completed and showed level 0 (no level change from bit 29). One value per frame in every
+completed case, so no blending between levels was seen.
+
+PVRTC: texture word 0 format codes 8 and `0xe` with 16 words of pseudo-random data on a 32 x 24 pixel quad completed and drew all 768
+pixels in blocks of equal value (48 and 24 pixel groups); the decoded pixels were not compared with a reference decoder. Two texture
+units (state word 0 bits 16 and 19:17, second texture block, vertex layout with two coordinate pairs): the frame completed and drew
+768 pixels with values that follow the product of the two images' components (the G lane was 0 where the second image's G is 0); the
+combiner was not decoded. Stride-mode (non-power-of-two) textures and the other formats (`0xc`, `0xf` YCbCr) were not run.
+
+## 13b. Drawing state on the device
+
+Device tests of the drawing state. Unless a line says otherwise they used 3-D quads or 2-D fills through pass-through programs,
+target format `0x14`, and the state packet whose viewport block was read one word late (section 13); every result is therefore stated
+against the same picture drawn with the plain state of the same packet. Rectangles quoted below are the shifted-block rectangles
+(x offset 0, x scale `w/2`, y offset `w/2`, y scale `h/2`), which the arithmetic of each case reproduces to the pixel.
+
+**Target sizes and tile counts.** A 2-D fill with the rectangle inset by 5 and 3 pixels drew exactly (no pixel missing or outside) on
+16 x 16, 32 x 16, 128 x 64 and 200 x 120 targets with both tile plans: the plan with macro tiles for core type 1 (4, 8 or 16 tiles per
+macro tile; 16 x 4 tiles at 128 x 64, 25 x 8 at 200 x 120) and the plan for core type 2 (one macro tile; 26 x 8 tiles at 200 x 120):
+60 of 60 (16 x 16), 220 of 220 (32 x 16), 6,844 of 6,844 (128 x 64) and 21,660 of 21,660 (200 x 120) pixels. The pixels written were exactly the fill rectangle, not whole tiles. 3-D quads at all four sizes
+matched the shifted-block rectangle (16 x 16: x 0..5, y 2..13, 72 pixels; 200 x 120: x 0..74, y 55..119, 4,875 pixels) with both plans,
+so neither the tile count nor the plan changes the drawn picture for these sizes.
+
+**Which program residency a draw needs.** A 2-D fill (768-pixel rectangle) drew exactly (768 of 768) when stage 11 held the four
+pass-through instructions, at any slot position tested (slots 0..3, 2..5, 101..104 and 120..123 with the constant base following the
+slots), and drew nothing when: nothing had been loaded (after reset), only a stage-2 pass-through program was resident, or the stage-11
+descriptor had been loaded and then erased (the descriptor `0xffffff00`); the erase persists across later frames until stage 11 is loaded again.
+An empty scene (no primitive) draws nothing, with stage 11 resident or not: the frame buffer stays untouched, so a clear is a
+full-target quad through stage 11, as in the OS.
+
+**State word 0 (one bit flipped at a time from `0x22200e80`, depth function ALWAYS, blend on with source ONE and destination ZERO, 3-D quad
+of constant colour `0xcb986633` on a 32 x 16 target).** Bits that changed the picture:
+
+| Bit | Result |
+|---:|---|
+| 3 | nothing drawn |
+| 5 | pixels `0xc0000000` (colour lanes 0, alpha `0xc0`) |
+| 8 | nothing drawn (colour write off) |
+| 10 | nothing drawn (depth function field 7 → 5, NOTEQUAL) |
+| 16 | nothing drawn (the "two texture units" bit, with no second texture block sent) |
+| 17 | pixels `0xff5a280a` (texture stage count 1 with no texture block sent) |
+| 18 | the frame did not complete: geometry finished (`0x10`) and the render wait then ended with status `0x8` pending |
+| 19 | the same as bit 18: geometry done, then status `0x8` for 200 ms, render done never raised |
+| 25 | nothing drawn (blend off) |
+| 29 | nothing drawn (source factor field 1 → 0, ZERO) |
+| 31 | pixels `0x2a1f150a`: every lane of the quad colour multiplied by about 0.2, the factor `1 − source alpha` for source alpha 0.8 (source factor field 1 → 5) |
+
+Bits 0..2, 4, 6, 7, 9, 11..15, 20..24, 26..28 and 30 left the picture identical (bits 9 and 11 make the depth function field 6 and 3, GEQUAL and
+LEQUAL, which still draw; only NOTEQUAL, field 5 from bit 10, did not). Bits 17, 18 and 19 are the texture-stage count (state word 0 bits 19:17): flipped
+from 0, bit 17 (count 1) drew the quad with the colour `0xff5a280a`, and bits 18 and 19 (counts 2 and 4) stopped the render in the same way (status `0x8`
+pending), with no texture block sent in any of the three frames. Bits 20 to 23 were flipped one per frame, each frame after a fresh reset
+(bit 21 is set in the base word, bits 22 and 23 clear it: smooth shading and fog bits with no fog parameters sent); each drew the same 128 pixels as the plain frame,
+pixel for pixel. A stalled frame did not affect the next frame, which started from a reset.
+
+**State word 1 (from `0xe0000000`, alpha function ALWAYS, alpha reference 0).** Only bit 31 changed the picture: nothing drawn, the
+alpha function field 7 → 3 (LEQUAL) with reference 0 and quad alpha 0.8. Bits 30 and 29 (field 5 NOTEQUAL and 6 GEQUAL, both true for these values)
+and all of the reference and combiner bits drew the same picture. The alpha-function field uses the GL comparison order (NEVER, LESS, EQUAL, LEQUAL, GREATER,
+NOTEQUAL, GEQUAL, ALWAYS), as does the depth-function field (inferred from these three results; the other codes were not tried).
+
+**Header payload (from `0x20000`).** Bits 0..16 and 19..26 left the picture unchanged (bit 17 cleared as well). Bit 18 flipped drew nothing (the bit is part of the cull / front-face selection, bits 18 and 19, above); bit 27
+flipped made the geometry never complete (status `0x100` seen, `0x10` never; 200 ms) and the frame was lost.
+
+**Primitive types.** The same six clip-space vertices `(-.6, .6)`, `(-.6, -.6)`, `(0, .6)`, `(0, -.6)`, `(.6, .6)`, `(.6, -.6)` were sent under
+each header; rasterising the six vertices as a triangle strip, fan and list with pixel-centre sampling in the shifted block gives 190, 120 and 145
+pixels, and the unit drew **190 pixels with header 4, 120 with header 5 and 145 with header 7**: header 4 is a triangle strip,
+header 5 a fan and header 7 a list. The 3- and 4-vertex primitives of that frame lay at x <= 0 (outside the target after the shift) and drew nothing.
+A second set of frames used the packet with exactly the words its mask selects and four vertices at the corners of a 32 x 16 pixel rectangle inside a 64 x 32 target
+(pixel positions (16, 8), (16, 24), (48, 8), (48, 24) in the order sent: upper left, lower left, upper right, lower right), varying the vertex count of one primitive:
+
+| Header | Vertices | Pixels drawn | Covered area (end coordinates exclusive) |
+|---:|---:|---:|---|
+| 4 | 4 | 512 | the whole rectangle, x 16..47, y 8..23 |
+| 4 | 3 | 256 | the triangle of vertices 0, 1, 2 (x 16..46, y 8..23) |
+| 5 | 4 | 384 | triangles (0, 1, 2) and (0, 2, 3): three quarters of the rectangle, the fan around vertex 0 |
+| 5 | 3 | 256 | one triangle |
+| 7 | 4 | 256 | one triangle: the fourth vertex of a list does not complete a triangle and is not drawn |
+| 7 | 3 | 256 | one triangle |
+| 6, width word 2.0 | 2 | 64 | one segment from vertex 0 to vertex 1: 4 pixels wide (x 14..17), 16 long (y 8..23), so the width word is the half width |
+| 6, width word 2.0 | 4 | 246 | connected segments 0-1, 1-2, 2-3, bounding box x 14..49, y 6..25 |
+| `e`, size word 4.0 | 1 | 64 | an 8 x 8 square centred on the vertex (x 12..19, y 4..11), so the size word is the half extent |
+| `e`, size word 4.0 | 4 | 256 | four separate 8 x 8 squares, bounding box x 12..51, y 4..27 |
+
+Header 6 with four vertices is a line strip of three connected segments: three segments of width 4 cover about 244 pixels with a bounding box from y 7 to 24 (246 seen);
+two independent segments (0-1 and 2-3) would cover 128 pixels with y 8..23, and a closed loop about 344. The earlier frame with a line header and four vertices outside the
+target (20 pixels at x 0..1, y 22..31, the part of a vertical segment at x = 0 inside the target) fits both a list and a strip and does not separate them.
+Header `e` with point-size word 4.0 drew nothing for one outside vertex and, for four vertices, 32 visible pixels (x 0..3, y 18..25), the right half of an 8 x 8 square centred on the point at x = 0.
+None of the headers stalled the core.
+
+**Primitives per frame.** Frames with one primitive completed in every test. Frames with two primitives completed when a state packet (mask 1, state word 0 alone) preceded the
+second primitive (145 frames of the blend, logic-op and colour-write series). Frames of 2, 3, 4, 6, 8 and 12 identical full-target quads sent without a state packet between them, 8 and 160 small quads
+(14 words each) and the two-quad depth frames did not complete: status 0 and no geometry done for 200 ms or more, the FIFO occupancy field 0 at the end (the core had taken the stream).
+In these scenes the number of quads, the size of the parameter memory (3, 7 and 31 pages) and pacing of the FIFO writes made no difference to the result. The common factor of the frames that stall is
+two or more primitives with no state packet between them; the common factor of the frames that complete is one primitive, or a state packet before the second. Which part of that packet matters was not separated.
+
+**Perspective divide and clipping.** A program output position `(x, y, z, w)` of the box +-0.5 with `w` = 2 drew a quarter of the pixels of the
+`w` = 1 box (32 against 128), with `w` = 0.5 four times as many (512, clipped at the target edge): the hardware divides x and y by w. `w` = -1 and
+`w` = 0 drew nothing (a box symmetric about the origin would show a sign flip as a picture, so negative w is rejected). `z` = +5 and -5
+with `w` = 1 drew the same area as `z` = 0.5, and `z` = 3 with `w` = 2 the same as the `w` = 2 box: no pixel was rejected by comparing z with w. Vertices outside +-1 (boxes of +-2 in x, and +-2 in x and y)
+drew up to the target edge and no further.
+
+**Output `o5` and the plane-enable bits.** A program writing the position, a colour and the output `o5` (the other three lanes +1 and one lane set to -1,
+or all four -1 or +1) was drawn as a 32 x 16 pixel quad with the output word `0xf0020004`, with and without a plane-enable bit `1 << (20 + k)`:
+
+| `o5` lane negative | no enable bit | bit 20 (k = 0) | bits 21..25 (k = 1..5) |
+|---|---|---|---|
+| x (lane 0) | nothing drawn | nothing drawn | nothing drawn |
+| y (lane 1) | nothing drawn | nothing drawn | nothing drawn |
+| z (lane 2) | drawn (512 px) | nothing drawn | drawn |
+| w (lane 3) | drawn | drawn | drawn |
+| all four | nothing drawn | nothing drawn | nothing drawn |
+| none (all +1) | drawn | drawn | drawn |
+
+So a negative x or y lane of `o5` removes the primitive without any enable bit; the z lane does so only with bit 20 set; the w lane never does alone, and enable bits 21..25
+did not change any lane's result against the frame without an enable bit. The earlier result (all four lanes -1 draws nothing for every k) is therefore caused by the x and y lanes
+and does not show that each of bits 25:20 enables a plane fed by `o5`. Which output or lane each plane reads, and what consumes `o5` x and y, is not established
+(only `o5` was written besides position and colour).
+
+**Depth buffer.** The registers `0x674` (address of a depth buffer), `0x6dc` (`0x3f800001`), `0x610` (three values: `0x30003`; `(tiles across − 1) << 7 | 3`; the same with 2 in the low field)
+and bit 19 of `0x85c` were set together for the first frame with the depth test off. In all three variants the frame did not complete:
+the new-context wait ended (`0x100`), the geometry-done event never came, and the status was 0 after 200 ms. Each register was then written alone (normal values `0x6dc` = 1,
+`0x674` = 0, `0x610` = `0x30001`, `0x85c` bit 19 clear): `0x6dc` = `0x3f800001`, `0x674` = an address in the memory arena, `0x85c` bit 19 set and `0x610` = `0x30003` (the first
+of its three values), each on a freshly reset core in a frame of two 3-D quads at z 0.3 and 0.7 with the depth function field ALWAYS; each of the four (`0x6dc`, `0x674`, `0x85c` twice, `0x610` once) ended the same way: status `0x100`
+at once, no geometry done, status 0 after 200 ms. The two quads of these frames follow each other with no state packet between them, the pattern that does not complete
+in other frames with all depth registers at their normal values (see "Primitives per frame" above), and no frame of this scene with unchanged depth registers was run, so the series does not show that
+the registers are the cause. The depth test itself (compare functions, writes, clear) has not been seen working.
+
+**Anti-aliasing.** With the OS's anti-aliasing register set (size words doubled, `0x654`/`0x658` doubled less one, `0x644 = 0xc`, `0x61c = 0x2000f`,
+`0x85c` bits 1 and 2) on a 32 x 16 and a 64 x 32 target, with the mode registers (`0x644`, `0x61c`, `0x85c` bits) on a target of twice the size, and with only `0x644 = 0xc` on the plain target,
+the frames completed and drew nothing at all (the plain frame drew its 43 and 175 pixels in one colour with no intermediate values). No coverage blending was seen in any
+variant; `0x644 = 0xc` alone already blanks the picture. A plain frame with the exact-word packet drew a quad with slanted edges (corners (-.6, .5), (-.6, -.7), (.7, .6), (.5, -.6)) on 32 x 16
+as 185 pixels of one colour and 327 untouched pixels (two distinct values, no partial coverage at the edges).
+
+**16-bit frame buffers (format codes `0x01` and `0x13`).** Both draw 2-D fills and 3-D quads (288 pixels on 64 x 32 in the shifted block), with the channel order of the 32-bit
+format starting at the low bits: R in the lowest bits.
+
+| Code | Layout | Red fill | Green fill | Blue fill | White | Evidence |
+|---:|---|---|---|---|---|---|
+| `0x01` | 5-6-5, R bits 4:0, G bits 10:5, B bits 15:11 | `0x001f` | `0x07e0` | `0xf800` | `0xffff` | quad colour (0.2, 0.4, 0.6, 0.8) gave `0x9b26` = B 19, G 25, R 6 |
+| `0x13` | 4-4-4-4, R bits 3:0, G bits 7:4, B bits 11:8, A bits 15:12 | `0xf00f` | `0xf0f0` | `0xff00` | `0xffff` | same quad gave `0xc963` (A 12, B 9, G 6, R 3); a fill of alpha 0.5 gave alpha nibble 8 |
+
+(2-D fills of vertex word `0xffff0000` etc. mean R, G, B of the vertex word as in format `0x14`.) Code `0x01` has no alpha bit.
+
+**Blending, alpha test, logic op, colour write.** In the single-quad frames above, blend on (bit 25) with source ONE and destination ZERO reproduces the quad colour, source code 0 (ZERO) draws nothing,
+source code 5 multiplies by about 1 minus the quad alpha, colour write off (bit 8) draws nothing and alpha function LEQUAL (field 3) with reference 0 rejects alpha 0.8. Frames with two overlapping quads
+(a 64 x 32 target; the destination quad of colour `0xff3366cb` first, the source quad of colour `0xffbf8040` second, 120 pixels of overlap) measured the rest; the state packet before the second quad had mask 1 (state word 0 only):
+
+- **Alpha test** (state word 1 = alpha function in bits 31:29 and reference `0x80` in bits 28:21; state word 0 `0x22200e80 | 1 << 14`; the source quad alone, alpha `0x40` or `0xc0`, 420 pixels when drawn): function 0 drew nothing for either alpha; 1 (LESS) and 3 (LEQUAL) drew only alpha `0x40`;
+  2 (EQUAL) drew nothing; 4 (GREATER) and 6 (GEQUAL) drew only alpha `0xc0`; 5 (NOTEQUAL) and 7 (ALWAYS) drew both. This is the GL comparison order with an 8-bit reference compared against the vertex alpha. The alphas
+  were never equal to the reference, so LESS against LEQUAL and GREATER against GEQUAL are not told apart.
+- **Blend factors.** Source field (bits 31:29) values 1, 3, 5, 7 (bit 29 is set in the base word, so even values were not sent) against destination field (bits 28:26) 0..7, at source alpha `0x40` and `0xc0`: all 128 combinations
+  left the overlap pixel equal to the source colour with the source alpha in the alpha lane (`0x40bf8040` and `0xbfbf8040`, the colour byte `0xc0` is stored as `0xbf`), that is the base state's source ONE and destination ZERO: no factor field in the
+  second packet changed the overlap.
+- **Logic op** (bit 30 with the operation in bits 29:26 for 0..15, bit 13 set): all 16 values left the overlap equal to the source colour (COPY). **Colour write** off (bit 8) in the same packet left the source quad drawn.
+
+Blend factors, logic op and colour write off showed no effect when carried by a mask-1 packet before the second of two primitives, although each changes the picture when
+set in the first packet of a one-primitive frame (the single-bit frames above); the alpha test did take effect when carried by a packet with words 0 and 1 before a single primitive.
+Whether a state packet between primitives is applied, and from which primitive on, was not separated, so the factor codes against a non-empty destination, the logic-op field and the partial
+colour mask are not measured.
 
 ## 14. Command queue and worker threads
 
@@ -771,42 +1112,124 @@ followed by a seven-word tail from `mem:0x084526cc`: `f0000000` then six
 `70000000`. A separate power path writes `1` to window C and then `f0000000`
 to window A.
 
-**Power wrappers.** `MBX_PowerBefore` (`mem:0x0829a280`, `file+0x2c8afc`) and `MBX_PowerAfter` (`mem:0x0829a3c8`, `file+0x2c8c44`)
-(`mem:0x0829a3c8`) surround work with the clock and power state.
+**Power callbacks.** `MBX_PowerBefore` (`mem:0x0829a280`, `file+0x2c8afc`) and `MBX_PowerAfter` (`mem:0x0829a3c8`, `file+0x2c8c44`) are the before and after callbacks of the OS's power-state change list (registered at the end of device initialisation), not per-job wrappers; see the [driver walk-through](submission-driver.md#2-initialisation-and-power).
 
 **MBXFlushThread.** Created by `mem:0x082a2ce0`; the worker
-`mem:0x082aed8e` keeps queue indices, locks and wake-ups, submits the next
-queued job when the core is free and releases finished resources. Its work
-cases are dispatched through a byte-table switch.
+`mem:0x082aed8e` runs the GL requests (draw, clear flush, swap) that callers queue in a 16-entry ring and block on; its work cases are dispatched through a byte-table switch. The hardware render job is submitted by the command pump from the interrupt handler, not by this thread.
 
 **MBXFlipHandlerThread.** Created by `mem:0x082a4334`; the worker
-`mem:0x082b0d3e` consumes an eight-entry ring of two-word records. For a
-nonempty record it calls the object's method at vtable `+0x28`, clears the
-record and advances modulo 8. The records come from command handler 2,
-`mem:0x08299c24`, registered at bring-up with the submit callbacks through
-`mem:0x082a7c08` (literals `mem:0x082904a4`–`0x082904ac`): a command
-`{tag, state, object, flag}` pushes `{object, flag}` into the ring
-(`mem:0x082a4314`) and calls the completion callback `mem:0x082bb49d`. The
-object comes from the client's command data, so its class is not determined
-statically; the LCD driver's vtable (`mem:0x085073c0`) does not match (its
-`+0x28` method takes three arguments).
+`mem:0x082b0d3e` consumes an eight-entry ring of two-word records
+`{window, frame}` and calls the window object's method at vtable `+0x28` for
+each, then clears the record and advances modulo 8. The records come from
+command handler 2, `MBX_FlipCallback` (`mem:0x08299c24`). The whole path from
+the swap call to the panel is section 15.
 
-## 15. Unknowns
+## 15. Presentation: from the swap to the panel
 
-- **Header payload** (`+0x110`) bits other than 19 and 27, the render-control
-  word (`+0xe4`), the state blocks at `+0xe8`–`+0x100`, `+0x394`, and the seed
-  control words (`+0x128`, `+0x12c`): their writers are in the GL state code.
-- **Render register constants** (`0x614`, `0x618`, `0x61c`, `0x854`, `0x858`)
-  and the AA switch writer (`+0x15cc`).
-- **Pixel formats**: channel order of the 2-byte and 4-byte formats; what
-  produces pixel kind 1 (code `0x13`).
-- **Events** `0x200`, `0x400` (which condition), `0x8000`; the blocks at
-  `0x39400000` and `0x3d500000`.
-- **Flip receiver**: the class of the object handed the finished frame.
-- **Device behaviour**: identity values, timing, and every result above on real
-  hardware.
+A GL frame is not copied. The GPU renders into one frame of a two-frame pool,
+and the display controller (CLCD, `0x38900000`) is pointed at that same buffer.
 
-## 16. Finding ledger
+1. `EGL_SwapBuffers` (`mem:0x08332768`, `file+0x360fe4`) calls
+   `GLES_SwapFlush` (`mem:0x0831a7fc`) → `GL_QueueFlushRequest`
+   (`mem:0x081a12f0`) → `MBXFlushQueue_PushSwap` (`mem:0x082eb8d4`): a swap
+   request goes to the flush thread's queue and the call waits until the thread
+   has run it. The thread ends the scene (`VGP_EndTargetGeometry`,
+   `mem:0x082b46b8`); the render job was created when the frame's geometry was opened (`mem:0x082c1a88`) and its register pairs are written from the interrupt handler after geometry done.
+2. `EGL_SwapBuffers` then calls the window object's vtable `+0x18`,
+   `EGLWindow_PostFrame` (`mem:0x082ebb7c`), which calls
+   `MBX_SubmitFlipCommand` (`mem:0x0823b02a`): command `{0x10, state, window,
+   frame}`, handler index 2, in the **same command ring** as the render job and
+   with the frame's resource as an input, so it runs only after the render has
+   finished with that frame.
+3. `MBX_CmdDispatch` runs `MBX_FlipCallback`, which pushes `{window, frame}`
+   into the flip ring (`MBX_FlipRingPush`, `mem:0x082a4314`).
+4. `MBXFlipHandlerThread` calls the window's vtable `+0x28` (vtable
+   `mem:0x085019ac`, entry `+0x28` = `0x082d92c7`): `EGLWindow_DeliverFrame`
+   (`mem:0x082d92c6`) hands the frame to the window's display sink and releases
+   its own reference.
+5. The sink: `DispNative_PresentFrame` (`mem:0x0833a098`) →
+   `DispMgr_PresentFrame` (`mem:0x08258908`) → the CLCD driver's
+   `DispClcd_PresentFrame` (`mem:0x082917a4`, vtable `+0x54`; the layer is
+   switched on through `+0x24`). The frame becomes the layer's pending frame; a
+   newer one before the next update replaces it and the older is released.
+6. `DispClcd_ProgramRegs` (`mem:0x081f0e40`, `file+0x21f6bc`) is the first
+   hardware write:
+
+| Register | Value |
+|---|---|
+| `0x38900024` (layer 0) / `0x38900044` (layer 1) | frame address & `0x7fffffff` (the frame object's own buffer) |
+| `0x38900004` | `\|= 0x10` (layer 0) / `0x20` (layer 1) to enable; cleared when the layer is hidden |
+| `0x38900020` / `0x40` | layer control: format, rotation, direction (when the layer is dirty) |
+| `0x38900028` / `0x48` | pitch |
+| `0x38900030` / `0x50` | width << 16 \| height |
+| `0x38900034` / `0x54` | x << 16 \| y |
+
+7. The CLCD interrupt (VIC source 14) callback `DispClcd_IrqBody`
+   (`mem:0x0829cd02`) starts at most one panel update per 10 ms, and none while
+   `0x3830008c & 3` is non-zero: `LcdPanel_BeginGram` (`mem:0x082ae27c`)
+   writes `0x38300080 = 1`, sends the panel window commands, then
+   `0x38300080 = 0`.
+8. `DispClcd_ReleaseTask` (`mem:0x08291960`) then makes the pending frame the
+   shown frame and returns the previously shown frame to the pool.
+
+**Buffers.** `EGL_CreateDisplayBufferPool` (`mem:0x083344c0`, at
+`eglInitialize`) → `DispMgr_CreateFramePool` (`mem:0x08212e0e`) creates two
+frames (three only for one configuration value), each a `FrameBuf_Ctor`
+(`mem:0x0832e900`) object whose pixels come from the "GKPrivate" heap
+(`0x320060` bytes, page aligned) and are registered with the GPU's page
+table. The CPU address is stored with bit 31 set (the uncached alias); the CLCD
+gets it without bit 31; the GPU gets the device address from
+`MBX_AddrToDevice` (`mem:0x082cb9a0`), the page-table lookup of section 8.
+Acquiring a frame blocks while both are in use; `EGL_SwapBuffers` has no
+vertical-sync wait of its own. The window's format comes from the frame's
+pixel enum: 8 → code 1 (2 bytes per pixel, the display default), 9 or 10 →
+code `0x14`; code `0x13` is never produced for a window.
+
+**Which layer.** Every GL view is created through one routine
+(`mem:0x0827c700`, the only caller of `eglCreateWindowSurface`) from a
+descriptor holding the pixel enum, size, position, display type (`+0x24`),
+layer group (`+0x25`) and frame count (`+0x27` = 5 gives three frames). The
+views that own a frame pool all use type 1, group 1, i.e. **CLCD layer 1**
+(`0x38900040`–`0x54`, enable bit `0x20`), RGB565, 376 × 240 landscape: Cover
+Flow (`mem:0x080b59b4`, three frames) and two 376 × 240 two-frame views
+(`mem:0x0812e558`, reached from the Photos code, and `mem:0x08111574`). Views
+with enum 9 (the 4-byte format), the camera's 640 × 480 view and the UI layer
+renderer create no pool of their own. Layer 1's control word for these frames
+is `0x00e00480` (computed from `DispClcd_ProgramRegs` with the GL pool's
+settings: bits 23/22 rotation and direction, bits 15:8 = 4 for RGB565, low
+byte `0x80`); the meaning of the low byte is not shown by the code.
+
+So the MBX and the display meet at one buffer: the frame buffer address in
+render register `0x65c` (device address) and in CLCD `0x38900024`/`44`
+(physical address) are the same memory.
+
+## 16. Unknowns
+
+- **Header payload and state words** (GPU-Q32): measured one bit at a time (section 13b; state word 0 bits 20..23 change nothing in a flat-colour frame, bit 19 stops the render like bit 18).
+  Open: what bits 3, 5 and 17 do (they change the picture, mechanism not separated), the fields of the texture environment word beyond the single-nibble results of section 13a, and the bits that
+  only matter with other state (fog parameters, partial colour mask). The writers of the header and state fields are in the GL state code.
+- **Render register constants** (`0x614`, `0x618`, `0x61c`, `0x854`, `0x858`),
+  and the writer of the device-limits word whose low two bits select
+  anti-aliasing together with GL_MULTISAMPLE (on by default; the EGL
+  configuration table at `mem:0x08431790` lists 2- and 4-sample configurations).
+- **Pixel formats**: code `0x13` is unreachable in this OS (both surface classes map their pixel enums to kind 0
+  or 2 only); on the unit both 2-byte formats draw (section 13b).
+- **Depth buffer** (GPU-Q16): a two-quad frame stops the geometry with `0x674`, `0x6dc`, `0x610` or `0x85c` bit 19 written alone, but the same frame form (two primitives, no state packet between)
+  also stops with every depth register at its normal value elsewhere; whether the registers matter, and the format and compare behaviour of a depth buffer, are open. **Blending, logic op** (GPU-Q17): alpha-test
+  functions 0..7 measured; blend factors against a non-empty destination, logic-op codes and partial colour mask not (a state packet between two primitives showed no effect). **Anti-aliasing** (GPU-Q21): `0x644 = 0xc` blanks the picture; no coverage blending seen.
+- **Primitives per frame**: frames of two or more primitives without a state packet between them did not complete (section 13b); whether a state packet or another word is what lets the second primitive complete, and how many
+  primitives a frame can hold, are open. The parameter-memory tests (GPU-Q25) are confounded by this.
+- **Textures** (GPU-Q15, GPU-Q19): the colour-mask field (bits 8:5 of texture word 0) is a per-byte mask and accounts for the blue byte; open: whether the texel alpha arrives (the test texture had alpha `0xff` everywhere),
+  how the environment word's nibbles combine, masked bytes written as 0 or left unchanged; trilinear
+  (bit 30 alone) stops the core; PVRTC and two-unit output not compared with a reference; stride-mode textures and YCbCr not run.
+- **Primitives and clipping** (GPU-Q30, GPU-Q31): fractional pixel coverage of triangle edges; line ends and joins; which outputs and lanes the six plane-enable bits read (`o5` x and y clip with no enable bit, z with bit 20, w never alone).
+- **Events** `0x200`, `0x400` (which condition), `0x8000` (GPU-Q22); the blocks at
+  `0x39400000` and `0x3d500000` (GPU-Q23).
+- **Presentation**: CLCD layer z-order and blending against the UI layer; the low byte of the layer control word.
+- **Device behaviour**: timing, and every result above that is not marked device test. The remaining renderer questions are listed in
+  [capabilities](capabilities.md#12-open-questions).
+
+## 17. Finding ledger
 
 | Claim | Evidence | Type | Search boundary | Remaining unknowns |
 |---|---|---|---|---|
@@ -819,15 +1242,15 @@ statically; the LCD driver's vtable (`mem:0x085073c0`) does not match (its
 | Dispatch: VIC0 then VIC1 status → vector → `irq_table[2+n]` → side clear → end of interrupt | `osos mem:0x22004888`, `0x2200239c`, `0x22006638` | observed | IRQ entry and dispatcher | end-of-interrupt literal's meaning |
 | Trampoline walks records at `0x085514d0`, calls `+0x1c(+0x20)`, next at `+0x30` | `osos mem:0x082a8070` | observed | trampoline | other records on the list |
 | Device record callbacks at `+0x10..+0x1c` | `osos mem:0x0828ac00`, literals `0x0828ac1c` | observed | registration routine | destroy and device callback bodies |
-| Identity forms, parts `0x910`/`0x930`, tile geometry 8 × 16 | `osos mem:0x08299ff4`, `0x082900fc`, `0x082e072c` | observed, emulated | identity probe, initialiser, tile grid | the unit's real identity |
-| 16 reset cycles, `0x85c = 0x80`, mask `0x8775`, bus words last | `osos mem:0x082900fc` | observed, emulated (services stubbed) | initialiser | effect of the bus words |
-| Parameter set-up registers and order | `osos mem:0x082df920` | observed, emulated | set-up routine | physical acceptance |
-| Seed words | `osos mem:0x082e0898` | observed, emulated | seed routine | meaning of each word |
+| Identity forms, parts `0x910`/`0x930`, tile geometry 8 × 16 | `osos mem:0x08299ff4`, `0x082900fc`, `0x082e072c` | observed, executed | identity probe, initialiser, tile grid | the unit's real identity |
+| 16 reset cycles, `0x85c = 0x80`, mask `0x8775`, bus words last | `osos mem:0x082900fc` | observed, executed (services stubbed) | initialiser | effect of the bus words |
+| Parameter set-up registers and order | `osos mem:0x082df920` | observed, executed | set-up routine | physical acceptance |
+| Seed words | `osos mem:0x082e0898` | observed, executed | seed routine | meaning of each word |
 | Context registers and masks | `osos mem:0x081cd060`, `0x081c78e4`, `0x082f0744` | observed | three transfer paths | load/store naming |
 | Handler event cases and acknowledgements | `osos mem:0x083ac144` | observed | main handler | helpers' internals; bit `0x8000` |
-| Window B free-space formula and tail | `osos mem:0x08299b10`, data `0x084526cc` | observed, emulated | submit callback | full packet meaning |
-| Twenty render pairs and order | `osos mem:0x081e35e0` via `0x082c1a88`, `0x08299d58` | observed, emulated | no-AA, no-depth branch | field meanings |
-| Header opcodes 4/5/6/7/`e`, clip `0x10000010` | `osos mem:0x0821a3e0`, `0x081cf94c`, `0x081d919e`, `0x0820afae`, `0x081c66a0`, `0x081daef2` | observed, emulated | header builders | header and vertex field meanings |
+| Window B free-space formula and tail | `osos mem:0x08299b10`, data `0x084526cc` | observed, executed | submit callback | full packet meaning |
+| Twenty render pairs and order | `osos mem:0x081e35e0` via `0x082c1a88`, `0x08299d58` | observed, executed | no-AA, no-depth branch | field meanings |
+| Header opcodes 4/5/6/7/`e`, clip `0x10000010` | `osos mem:0x0821a3e0`, `0x081cf94c`, `0x081d919e`, `0x0820afae`, `0x081c66a0`, `0x081daef2` | observed, executed | header builders | header and vertex field meanings |
 | Flush and flip workers | `osos mem:0x082a2ce0`, `0x082aed8e`, `0x082a4334`, `0x082b0d3e` | observed | constructors and workers | all switch cases; flip receiver |
 | Bus words `0x3d500400 = 7`, `0x3d500404 = 0` | `osos mem:0x082900fc`, literal `0x082904c4` | observed | initialiser | block identity |
 | Geometry and render register values and fields | `osos mem:0x081e35e0`, `0x082c1a88` | observed; some field meanings inferred | plan builder and per-draw edits | constants `0x614`/`0x618`/`0x61c`/`0x854`/`0x858`; AA switch writer |
@@ -842,3 +1265,29 @@ statically; the LCD driver's vtable (`mem:0x085073c0`) does not match (its
 | The MBX has its own MMU: 8 directory words at `0x3b001000`, control `0x3b001020`, page flush `0x1024`/`0x1028` | `osos mem:0x082ace28`, `0x082acd74`, literals `0x084526e8` | observed | map and flush routines | page-table entry flag bits |
 | Register `0x840` = context buffer device address | `osos mem:0x081e35e0`, `0x082df608` | observed | plan builder and target allocation | — |
 | Header payload, state words 0/1, seed control words | `osos mem:0x082c1624`, `0x082c23a4`, `0x082c107c`, `0x082c0fc0` | observed | the GL state writers | header bits 17, 20–26, 28–31; viewport word order |
+| Swap → flush request → flip command in the render job's ring → flip thread → window `+0x28` → display sink → CLCD layer address | `osos mem:0x08332768`, `0x082ebb7c`, `0x0823b02a`, `0x08299c24`, `0x082d92c6`, `0x082917a4`, `0x081f0e40` | observed | the call chain of section 15 | application layer overrides |
+| No copy: the CLCD scans out the GPU's frame | `osos mem:0x081f0e40` (`0x38900024` = frame address) | observed | chain from the flip to the register write | — |
+| Two-frame pool from the GKPrivate heap; CPU address with bit 31; GPU address through the page table | `osos mem:0x083344c0`, `0x08212e0e`, `0x0832e900`, `0x082cb9a0` | observed | pool, frame and address routines | third-frame configuration use |
+| Panel update at most once per 10 ms from the CLCD interrupt | `osos mem:0x0829cd02`, `0x082ae27c` | observed | interrupt callback | — |
+| GL views with their own frames use CLCD layer 1, RGB565, 376 × 240 | `osos mem:0x0827c700` and its callers, Cover Flow `0x080b59b4` | observed | the six callers of the view routine | layer blending |
+| Texture formats, Morton order (y lowest), unit block words 0/1 | `osos mem:0x08334de0`, `0x082c1648`, `0x082cf230`, `0x082e0c2e`, `0x081d8e76` | observed; order executed | the texture paths listed in section 13a | word 2 bit fields; word 0 bit 13 |
+| Viewport block order and formulas | `osos mem:0x0825a8c4`, glViewport `0x08142b6c` | observed, executed | builder and setter | hardware w divide (inferred) |
+| Unit identity: form 2, core type 2, revision 3, major 1, minor 5 | `+0xf00` `0x01020003`, `+0xf10` `0x01010504` | device test | one unit | other units |
+| Parameter set-up raises status `0x40`; new context `0x100`; geometry done `0x10`; render done `0x4c`; GPU MMU control reads `0x01010001` after enable and flush | status values at each wait; MMU word | device test | 2 set-up runs, 13 ladder frames, 22 program frames | the `0x80` event source; bit 24 meaning |
+| Empty clear draws nothing; 2-D fill draws only after the stage-11 program is resident (768 of 768 pixels exact); frame-buffer word = A:B:G:R | 3 clears, 3 fills without and 1 fill with the stage-11 program | device test | 32 x 16 and 64 x 32 targets, format `0x14` for the fills | formats `1`/`0x13` fills |
+| A 3-D pass-through quad covers exactly the rectangle the viewport formulas give (e.g. x 4..27, y 2..13 on 32 x 16; 1,152 pixels on 64 x 32), no half-pixel bias, both tile plans, when the state packet has exactly the words its mask selects | 3 half-sizes, 2 off-centre boxes, 3 viewport scales, 2 sizes, 2 plans, 2 packet forms (mask `0xb3` with 10 words; mask `0xf3` with 11) | device test | whole-pixel edges only | fractional-edge coverage |
+| One extra zero word before the viewport block shifts it by one word and quarters the quad; the shifted block reproduces every drawn rectangle | 8 scenes per size and plan, all matched (the unmatched prediction was a negative area and nothing was drawn) | device test | packet with mask `0xb3` and 11 words | — |
+| Mask bit 6 with the `+0xe0` word = 0 is read: an oversized quad on 64 x 32 lost rows 24..31 | 2 plans | device test | one scene | meaning of `+0xe0` |
+| 2-D textured quad: texel red to B lane and green to G lane (256 of 256 exact), blue and alpha not delivered with the OS words (R lane 0, alpha lane `0xff`), in ARGB8888, RGB565, ARGB1555 and ARGB4444; LA88 puts L in both lanes; A8 gives one value; `0x22224f80` draws nothing | 5 sweeps of 64 texels, 4 format frames | device test | OS blit texture and environment words | texel alpha delivery |
+| Repeat wrap works; the linear bit changes sampled values; mip bit 29 selects the level the 2 : 1 minification names; bit 30 alone stalls the core; bits 30 + 29 show level 0; formats 8 and `0xe` draw 768 pixels; two units draw | 9 frames | device test | one texture size, one quad size | trilinear blend, PVRTC decode, combiner |
+| Both 2-byte frame-buffer formats draw: `0x01` = R 4:0, G 10:5, B 15:11; `0x13` = R 3:0, G 7:4, B 11:8, A 15:12 | 6 fills and 1 quad per format | device test | 64 x 32 | — |
+| Tile plan and size: 2-D fills exact at 16 x 16 to 200 x 120 with both plans; 3-D picture the same for both | 8 size and plan frames | device test | up to 25 x 8 tiles | larger targets |
+| 2-D fills need stage 11 resident (any slot position tested); a stage-2 program, an erased descriptor or nothing draws nothing; an empty scene draws nothing | 8 frames | device test | 64 x 32 | — |
+| State word 0 bits 3, 5, 8, 10 (NOTEQUAL), 16, 17, 25, 29, 31 change the picture, bits 18 and 19 stop the render (status `0x8`); bits 20..23 change nothing in a flat frame; word 1 bit 31 (alpha function 3) rejects; payload bit 18 draws nothing, bit 27 stops the geometry | 32 of 32 bits of state word 0, 32 of state word 1, 28 of the payload | device test | one flat-colour scene; bits 21..23 (smooth shading, fog) with no other state | what bits 3, 5, 17 do |
+| Header 4 = triangle strip (190 px), 5 = fan (120 px), 7 = list (145 px) with six vertices; with 3 and 4 vertices inside the target: header 4 draws 256 / 512 px, 5 draws 256 / 384, 7 draws 256 / 256 (a list ignores a leftover vertex); header 6 with four vertices draws connected segments (246 px), with two vertices one segment of width 2 x the width word; `e` points are independent squares of side 2 x the size word; none stalls | 13 + 11 frames, rasteriser comparison | device test | one rectangle of vertices | line joins and ends |
+| The hardware divides x and y by w (w 2: 0.25, w 0.5: 4x); w <= 0 draws nothing; no z-versus-w rejection; negative `o5` lanes x and y remove the primitive with no enable bit, lane z only with enable bit 20, lane w never alone; enable bits 21..25 changed nothing | 10 divide frames, 12 + 42 plane frames | device test | one program writing only `o5` | which output each plane reads |
+| Depth registers `0x674`, `0x6dc`, `0x610` and `0x85c` bit 19: set together (3 variants) and each alone (7 frames), a two-quad frame never completes (status `0x100` then 0); the same two-primitive form without a state packet stalls with normal depth registers elsewhere, so the registers are not shown to be the cause; AA registers: frames complete, nothing drawn; a plain slanted quad has no partial coverage | 3 + 7 + 8 + 1 frames | device test | no control of the two-quad depth scene with unchanged registers | whether any depth register stops the geometry |
+| Texture colour-mask field (word 0 bits 8:5): bit n set zeroes byte n of the result (mask 0 delivers texel blue in the R lane, 8 zeroes alpha, 15 draws nothing); the OS value 1 is the missing blue; environment nibbles 0..2 change the alpha lane only, nibbles 3..7 the G and B lanes | 16 mask frames, 17 environment frames | device test | ARGB8888 texture with alpha `0xff` everywhere | texel alpha delivery, nibble decoding |
+| Two-primitive frames: complete with a state packet before the second (145 frames); 2 to 160 quads without one do not (status 0, FIFO drained) at 3, 7 and 31 pages, paced or not | 145 completed frames; stalled frames in 19 scripts | device test | quad counts 1, 2, 3, 4, 6, 8, 12, 160; one vertex layout for the stalls | whether the state packet or something else lets the second primitive complete |
+| Alpha test: functions 0..7 in the GL order against reference `0x80` (word 1 bits 28:21) with alpha `0x40`, `0xc0`; a mask-1 packet before a second primitive changed no blend factor (128 combinations), logic op (16) or colour write | 16 + 128 + 17 frames | device test | alpha never equal to the reference | blend factors, logic op, partial mask against a destination |
+| `+0xe0` never written; state bit 21 constant; header bit 17 = `0x20000` at bind | `osos mem:0x082c0a86` and the state writers | observed (bounded) | GL state code | — |

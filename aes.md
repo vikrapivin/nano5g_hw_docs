@@ -17,7 +17,7 @@ unknown.
 | `00` | Enable, W | `1` during an operation, `0` after completion |
 | `04` | Go, W | Write `1` after configuration |
 | `08` | Reset, R/W | Restore writes `1`, waits until readback is zero; selector 3 skips this reset. ROM writes 1 then 0 with no readback poll (`bootrom mem:0x20001e5c/0x20001e60`). |
-| `0c` | Status, R/W | Restore writes `7` before go, then waits for bit 0 set. ROM checks low four bits for a nonzero result. Other status bits: meaning unknown. |
+| `0c` | Status, R/W | Restore writes `7` before go, then waits for bit 0 set. ROM checks low four bits for a nonzero result. Other status bits: meaning unknown. Device: reads 0 on a freshly booted unit and `7` after every run (the written `7` with bit 0 set at completion). |
 | `10` | Unnamed, W | ROM writes zero; restore path leaves it untouched. |
 | `14` | Mode, W | Restore writes `0x0e` for decrypt or `0x0f` for encrypt. Key-size code occupies `[5:4]`: 0/1/2 for 128/192/256 bits in ROM. Other mode combinations not seen. |
 | `18` | Output size, W | Byte length |
@@ -36,8 +36,11 @@ unknown.
 
 The observed key ranges are 128-bit `5c…68`, 192-bit `54…68`, and 256-bit
 `4c…68`. Firmware copies consecutive CPU words from the key/IV byte arrays.
-This gives the register write order; the cipher's internal byte order on
-silicon is not verified.
+This gives the register write order. Device test: with the key and the IV written as the little-endian 32-bit words of their byte arrays (byte 0 in
+bits 7:0 of the first word, key right-aligned as above), the engine produces the FIPS-197 AES-128, AES-192 and AES-256 encryptions of one block
+and the AES-128 decryption, and the SP 800-38A two-block AES-128 CBC encryption, all equal to the published answers (read from memory as
+little-endian words). With each key and IV word byte-reversed none of the seven cases matched (the outputs differed). The same word order applies to
+the data blocks: the output bytes are in memory order.
 
 ## Operation sequence
 
@@ -75,8 +78,11 @@ Hardware alignment limits are not known.
 The GID/UID labels for the hardware-key selectors are inherited names. The
 selector numbers and their use are observed; the physical keys and their scope
 are not visible in MMIO traces. Selector 3's state-retention behavior is
-unknown ("keep key" is an API name). Whether the IV registers update
-automatically is not verified; the API keeps chaining in software.
+unknown ("keep key" is an API name). The IV registers do not update: device test, after a two-block CBC run they read back the IV that was written
+(`0x03020100`, `0x07060504` for words `74` and `78`), not the last ciphertext block, although the second block was chained correctly inside the run.
+A second run that began with the usual reset and `+70 = 1` and no IV write encrypted the second plaintext block with a zero IV (the output equals the CBC
+encryption with IV 0, recomputed) and left `74..80` at 0; the same block with the first ciphertext block written to the IV registers gave the published second
+ciphertext block. So chaining across runs needs the IV rewritten, as the API does in software; the reset (or `+70`) clears the IV registers (inferred).
 
 ## Decompiler pitfall
 
@@ -90,14 +96,19 @@ the non-3 selector paths, which the instructions do execute.
 
 ## Validation
 
-Not validated: hardware-key outputs, physical byte order, real
-192/256-bit operation, DMA coherence on silicon, automatic IV update, unknown
-status/error bits, selector-3 behavior.
+Validated on silicon (device test, user key only, one or two blocks, 16-byte aligned buffers in SDRAM written through the uncached alias): the user-key
+byte order, AES-128/192/256 encryption, AES-128 decryption, CBC chaining inside a run, the absence of automatic IV update. A run from the reset write to
+the completion bit took 17.2 to 18.9 ms (one block or two; 26.9 ms and 20.2 ms for two byte-reversed runs), a time that did not grow with the second block.
+Not validated: hardware-key outputs, DMA coherence beyond those buffers, unknown status/error bits, selector-3 behavior, the reason the run takes
+about 18 ms.
 
 ## Finding ledger
 
 | Finding | Evidence | Type / limit |
 |---|---|---|
 | Register setup, reset polling, key and IV ordering | `disk mem:0x080304b8…0x0803057e` (instructions), literal `mem:0x08030580=0x38c00040` | observed; checked against instructions |
-| Key-size ranges | ROM `mem:0x20001e34` | observed; no silicon known-answer test |
+| Key-size ranges | ROM `mem:0x20001e34` | observed; silicon known-answer tests pass for 128, 192 and 256 bits |
+| Known answers: FIPS-197 AES-128/192/256 encrypt, AES-128 decrypt, SP 800-38A CBC two blocks, key/IV as little-endian words, answer as memory-order bytes | device test (six known answers plus a control; the byte-reversed order fails all seven) | device |
+| IV registers `74..80` are not updated by a run; chaining across runs needs the IV rewritten; a zero IV follows the reset | device test (two-block run, then single-block runs with and without IV writes) | device; the clearing step is inferred |
+| Status `0c` reads 0 before and 7 after a run; a run takes 17..19 ms | device test (14 runs) | device |
 | Decompiler removes real polling/key paths | C versus instruction evidence above | observed; check volatile MMIO at instruction level |

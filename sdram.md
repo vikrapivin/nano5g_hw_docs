@@ -35,6 +35,19 @@ hides the unused volatile load.
 | `+0x14c` | `0` | unknown |
 | `+0x150` | `0x10` | unknown |
 
+Read back at rest (device test): `+0x000` `1`, `+0x008` `1`, `+0x108` `0002100b`, `+0x10c` `00000041`,
+`+0x110` `00008040`, `+0x114` `008aae21`, `+0x118` `8`, `+0x11c` `19`, `+0x120` `1`, `+0x124` `050e6b46`,
+`+0x128..+0x13c` 0, `+0x140` `0583b3b0`, `+0x144` `01600003`, `+0x148` `4`, `+0x14c` 0, `+0x150` 0. Words that read as
+written: `+0x000`, `+0x008`, `+0x108`, `+0x110`, `+0x114`, `+0x118`, `+0x11c`, `+0x120`, `+0x124`, `+0x148`, `+0x14c`. `+0x10c`
+reads `0x41` after a write of `0x40`; `+0x150` reads 0 where `0x10` is written. `+0x140` reads `0583b3b0` with bits 25:18 of
+`+0x144` equal to `0x58`: the formula below would give `0x0493b3b0` for that `+0x144`, so the word differs from the
+documented final value (not explained: the value written by the code that ran on this unit, or a changed `+0x144`).
+
+After a reset of the same unit the pair read `+0x140` `0573b3b0` and `+0x144` `015c0003` (bits 25:18 equal to `0x57`), so the lock tap and the final word vary from boot to boot (device
+test, two boots). Both boots fit one relation: the word equals `(((+0x144 >> 18) & 0xff) << 20) + 0x0003b3b0`, which is the formula below without its `-15` adjustment
+(`0xff1` in the top field is `-15`): `0x58 << 20` plus `0x0003b3b0` is `0x0583b3b0`, `0x57 << 20` plus `0x0003b3b0` is `0x0573b3b0` (derived from the two readings; why the
+adjusted value is not the one read is not known).
+
 Final `+0x140` value (32-bit arithmetic):
 
 ```text
@@ -140,3 +153,5 @@ measured. Setup literals with unknown meaning are kept as written.
 | 64-MiB configured range | return values of `0x2200b4b4` | observed; no capacity discovery |
 | IRAM re-init literals and modes 1..4 | `diag IramRoutines.pe+0x2e0..0x42e` | observed |
 | `TestRam` buffer scan, no alias test | `diag TestRam.pe+0xc34..0x1294` | observed (bounded to this module) |
+| Controller words at rest: `+0x108` `0002100b`, `+0x110` `8040`, `+0x114` `008aae21`, `+0x118` 8, `+0x11c` `19`, `+0x120` 1, `+0x124` `050e6b46`, `+0x148` 4 equal the written literals; `+0x10c` `41` (written `40`), `+0x150` 0 (written `10`), `+0x140` `0583b3b0` with `+0x144` `01600003` | device test (21 words read) | device; the `+0x140` difference from the formula is unexplained |
+| After a reset `+0x140` reads `0573b3b0` and `+0x144` `015c0003`; both boots satisfy `+0x140 = (tap << 20) + 0x0003b3b0` with tap = bits 25:18 of `+0x144` (`0x58`, `0x57`), i.e. the formula without the `-15` | device test (two boots, diagnostic read-out) | device; arithmetic relation derived, cause unknown |

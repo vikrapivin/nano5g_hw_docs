@@ -41,6 +41,10 @@ bits and delays matter.
 | +0x48 | 2 / 4 / 0 written by the brick test: analog test select for the PMU ADC DP/DM channel (2 = DP, 4 = DM, 0 idle) | `diag TestPowerBrick.pe+0xb0c`, `+0xb34`, `+0xb5a` |
 | +0x100 | bit 0 = 1 | tuning 2 |
 
+Words read back with the cable attached and the PHY powered (device test): `+0x00` 0, `+0x04` `0x11`, `+0x08` 0, `+0x0c` 0,
+`+0x10` 0, `+0x14` `8`, `+0x18` 0, `+0x1c` 0, `+0x20` `0x00000c00`, `+0x24` `0x06900000`, `+0x28` `0x0000022f` (bit 0 set, the status bit in the table above),
+`+0x2c` 0, `+0x30` 0, `+0x34` 0, `+0x38` `0x000022e0`, `+0x3c` `2`. `+0x14`, `+0x20` and `+0x24` are not in the register map above.
+
 #### Disk power-on sequence — `usb_phy_power_on` 0x080726c0 + `0x08039c5c`
 
 ```
@@ -113,4 +117,5 @@ are not recovered.
 | Clock choice depends on CHIPID-info bit 0 (disk); WTF writes fixed 1 | disk and WTF paths above | observed |
 | Charger line state 3 | OSOS `mem:0x081a9170` | observed (fallback path only) |
 | PHY `+0x48` = 2 / 4 / 0 selects DP / DM / idle for the ADC | `diag TestPowerBrick.pe+0xb00..0xb5a` | observed; analog meaning inferred |
+| Powered PHY with a cable reads `+0x00` 0, `+0x04` `0x11`, `+0x08` 0, `+0x1c` 0, `+0x28` `0x22f`, `+0x38` `0x22e0`, `+0x3c` 2 (the values the power-up sequence writes), and `+0x14` 8, `+0x20` `0xc00`, `+0x24` `0x06900000` | device test (16 words) | device |
 | Diag `UsbHAL` code equals WTF `UsbHAL` | 70-byte diff, header and build path only | observed |

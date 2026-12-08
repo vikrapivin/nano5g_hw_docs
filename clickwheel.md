@@ -32,7 +32,7 @@ All accesses are 32-bit words at `W=0x3c200000`.
 | `+0x10` | Interrupt enable | Bit 0 set at OS init; whole value saved/zeroed/restored around a synchronous exchange. Diagnostics: init leaves `+10=1`; exchange sets `+10=3` (bits 0,1); send-only path sets `+10=2`; saved value restored (`diag Twif.pe+0x29a,+0x378`). |
 | `+0x14` | Interrupt flags/ack | Write 1 in exchange, write 7 in ISR/init. Bit 0 signals a receive event. Bits 1/2 unknown. Diagnostics write `+14=2` after TX and `+14=1` after RX, and loop `+14=7` until it reads 0 at init. |
 | `+0x18` | RX word | One packet read when status bit 0 indicates data. Whether the read clears status is not established. |
-| `+0x1c` | TX word | Firmware writes `(logical_packet>>1)|0x80000000`. |
+| `+0x1c` | TX word | Firmware writes `(logical_packet>>1)\|0x80000000`. |
 
 ## Register protocol and controllers
 
@@ -180,6 +180,13 @@ behaviour that the OS code alone does not show.
    packet stream of one click (expected: two state packets, buttons `0x01`
    then `0x00`) has not been captured on the device.
 
+4. **Polled receive watch with the timing word changed** (device test): the controller was initialised and `+10` bit 0 cleared, then
+   `+0c` and `+14` were polled and `+18` read whenever `+0c` bit 0 was set, for 3 s each with `+08` as it is (`0x0003a980` at
+   the start), halved (`0x0001d4c0`) and doubled (`0x00075300`), restored after each phase, while the wheel was turned and
+   buttons pressed as requested in the window. No packet was received in any phase, no timeout was reported, and the OR of every `+0c` and `+14` value
+   read stayed 0. Whether the stream was taken by another reader of the interface or the unit was not touched in the window
+   is not separated, so the effect of the `+08` value on the packet interval is not measured.
+
 ## Unknown
 
 Bus clock, edge polarity, framing/parity, receive FIFO depth, flag
@@ -201,3 +208,4 @@ The `0x3a980` timing word and the unexplained control bits are kept as observed.
 | Wire roles 11.0 clock, 11.1 host out, 11.2 host in, 10.7 frame | `bootloader TouchWheel.pe+0x294..0x4a0` | observed |
 | Diagnostics init ends with control `0x700000` | `diag Twif.pe+0x4f8` | observed |
 | Updater bit-bang pins and framing | `diag FirmwareUpdaterCypress.pe`, `FirmwareUpdaterSynaptics.pe` | observed; roles inferred |
+| `+08` reads `0x0003a980` at the start of a polled watch; 9 s of polling with `+08` as it is, halved and doubled returned no packet and no status or flag bit | device test | device; packet interval versus `+08` not measured |

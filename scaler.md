@@ -65,11 +65,21 @@ destination format class ({0, 2, 3} versus {4, 5, 6, 7}) and a descriptor flag (
 Method 0 (`+0xf24`) enables the clock and fills a default descriptor of 640x480. IspDriver feeds it a 640x480
 destination (pitches `0x280`, chroma plane `+0x4b000`) from the camera IRQ.
 
+## Device test (decoder gate opened)
+
+With the decoder's clock gate (id `0x40`) opened, 19 reads of the status and configuration words (`00 04 0c 10 14 18 1c 20 24
+30 34 38 3c 40 50 54 220 224 240`) all returned 0 and no access faulted. A full script then wrote 132 registers (formats,
+plane addresses, pitches, sizes, ratios, filter banks, colour matrix, `04` start) for a 64x64 frame, 12 times (source formats
+0, 2, 3, destination formats 4..7): `00` and `04` read 0 before and after the start write in every run, the completion poll
+of `00` ran its full 200 ms without change, no interrupt line rose (VIC0 raw stayed `0x20`, VIC1 0), and the destination
+buffer stayed all zero (nonzero words 0 in every run, the 3 words read at the output start 0). The block therefore
+does not answer to the decoder's gate: its own gate (or another enable) is not opened by id `0x40`.
+
 ## Unknown
 
 Status bit 1 polarity and the role of `0c` bit 0 (inferred from the completion method and the start routine); the
 descriptor pairing of the source origin (`20`); no frame was run through the block; the ClockAndReset id `0x40` is not
-mapped to a PWRCON bit.
+mapped to a PWRCON bit and does not enable this block (device test above): which bit does is open.
 
 ## Finding ledger
 
@@ -79,3 +89,4 @@ mapped to a PWRCON bit.
 | Colour matrices, filter classes | `Scaler.pe+0x2dc8`, `+0x17c8`, `+0x25c8` | observed (byte read) |
 | Camera IRQ starts the block | `diag IspDriver.pe+0x5e8` | observed |
 | Bit meanings of `00`, `0c`, `04` bits 8/9 | usage only | inferred |
+| With gate id `0x40` open every register reads 0, a 64x64 frame script (12 format pairs) writes nothing to the destination and raises no interrupt | device test | device (block not enabled by that gate) |

@@ -74,6 +74,33 @@ PMU `0x14=0x0d`, a coupled clock/power transition. The PLL0 table in
 `(6,133,0)`, `(6,108,0)`, `(6,100,0)`, `(6,100,2)`, `(6,133,3)`, `(8,121,4)`.
 Safe sustained limits are not known.
 
+The ARM1176 cycle counter, compared with the 1 MHz timer, counts 274 cycles per microsecond (device test; two
+measurements, integer resolution), consistent with the nominal FCLK of 274.67 MHz. HCLK and PCLK were not measured.
+
+### Register window at rest (device test)
+
+Read at rest after the boot sequence (the software that ran between the boot sequence and the read
+may have changed gate bits and `+08`):
+
+| Offset | Value | Relation to the sequence above |
+|---|---|---|
+| `+00` | `40009000` | step 8 |
+| `+04` | `00404040` | step 7 |
+| `+08` | `80001014` | step 9 writes `80008000`: differs |
+| `+0c`, `+10`, `+14` | `c000c000`, `0000c000`, `80008000` | step 9 |
+| `+18`, `+1c` | 0, 0 | |
+| `+20` | `0900ce01` | step 5 (P 9, M 206, S 1: 274.67 MHz by the formula) |
+| `+24`, `+28` | `02004801`, `02004801` | PLL1, PLL2: P 2, M 72, S 1, which the formula gives as 432 MHz (inferred) |
+| `+2c`, `+34`, `+38` | 0 | |
+| `+30` | `00028488` | step 5 |
+| `+40` | `00000011` | bit 0 (PLL0 lock) set, bit 4 set |
+| `+44` | `00010001` | step 6 |
+| `+48`, `+4c`, `+58`, `+68`, `+6c` | `001fa5c1`, `e02ae905`, `00000193`, `000380ff`, `061ce700` | gate words; step 1 wrote `001fa7e5 fc2ae96d 000001f3 000380ff 06dcf779` |
+| `+64` | 0 | |
+| `+70` | `00008000` | step 9 |
+
+`+3c`, `+50` and `+5c..+60` were not read.
+
 ## Gate namespaces
 
 The bootloader's own table (`ClockAndReset.pe+0x12fc`, 75 entries of the same
@@ -264,6 +291,9 @@ the PWM module enables `0x1e`; the camera driver also uses `0x40`. Above id 56 t
 `0x40 / 0x47 / 0x49` are not asserted (restore row 0x47 = `+48` bit 19, row 0x49 = the all-bits row, so the diag numbering is not simply the restore table).
 The diag LCD driver clears `0x3c500048` bit 14 and `0x3c500068` bits 14, 11, 10, 9 (mask `0xb1ff`) before touching the controller (`diag Clcd.pe+0x5b4..0x640`).
 
+Closing the three MBX gates (`0x80`, `0x40`, `0x20` of `0x3c500068`) together for up to 1 s and reopening them left the core's identity, MMU control, `+0x85c` and the next frame unchanged (device test; no access while closed).
+Recovery of a stalled vertex processor on the unit: 16 cycles of `+0x80` = `0x111` / 0 with 500 us waits and `+0x85c = 0x80`; one cycle was not enough (device test).
+
 Idle clock state written by the IRAM sleep routine before WFI (`diag IramRoutines.pe+0xbb8..0xd0c`): it saves
 `+00, +04, +08, +0c, +10, +14, +44, +48, +4c, +58, +68, +6c, +70`; writes `+48 = ffff7fe7`, `+4c = fffbefff`, `+58 = 000001f7`,
 `+68 = ffffcfff`, `+6c = 06ffffff`, `+70 = 8000`, `+14 = 80008000`, `+10 = 0000c000`, `+0c = c000c000`, `+08 = 80008000`,
@@ -271,10 +301,43 @@ Idle clock state written by the IRAM sleep routine before WFI (`diag IramRoutine
 
 Software reset in the diag (`SystemReset` -> ClockAndReset slot 3, `bootloader ClockAndReset.pe+0x5a8`): `0x3c800000 = 0x00100000`, then `+50 = 0xa5`, then spin ([timers](timers-watchdog.md)).
 
+## Reads with the gate bit set or cleared (device test)
+
+On the unit as booted the five gate words read `+48` `001fa7e1`, `+4c` `e02ae905`, `+58` `00000193`, `+68` `000380ff`, `+6c` `061ce700`. A set bit
+disables the clock (see the register map), so the blocks below were all in the clock-off state at boot (except the TV banks 44 and 45 and the LCD
+bits). Each test cleared the gate bit(s), read one register 128 times in a dependent loop, set the bit(s) again, read it 128 more times and restored the word. Totals
+are cycle-counter counts for the 128 loads including the loop's own cost (about 26.1 per load is the lowest figure seen):
+
+| Block, register | Gate bits | Value, bit cleared | Value, bit set | Cycles for 128 reads, cleared / set |
+|---|---|---|---|---|
+| SHA `38000000` | `+48` bit 0 | `0x08` | `0x08` | 3603 / 3347 |
+| chip ID `3d100008` | `+4c` bit 14 | `0x8730000b` | `0x8730000b` | 3859 / 3860 |
+| UART3 `3dd00000` | `+6c` bit 10 (`+4c` bit 31 left set) | 0 | 0 | 3859 / 3860 |
+| 3-D core identity `3b000f00` | `+68` bits 7:5 | `0x01020003` | `0x01020003` | 6675 / 3347 |
+| encoder window `3e400108` | `+58` bit 7 (`+68` bits 17:16 left set) | 0 | 0 | 4371 / 3862 |
+| encoder window `3e400108` | `+68` bits 17:16 (`+58` bit 7 left set) | 0 | 0 | 3859 / 3859 |
+| MPEG-4 engine `3960002c` | `+68` bit 3 | 3 | 3 | 4883 / 3347 |
+| PKA operand RAM `3d000800` | `+4c` bit 13 | `0x3dca6e56` | 0 | 3859 / 3860 |
+
+Nothing hung with the gate set. For the SHA, chip ID, UART3, 3-D core, encoder and MPEG-4 registers the value read was the same in both states, and
+sixteen consecutive reads agreed in both; only the PKA operand RAM returned a different value (0 with the clock off). The 3-D core and MPEG-4 reads
+cost about half as many cycles with the bit set (52.1 and 38.1 against 26.1 per load), the SHA and encoder reads a few percent fewer, the chip ID, UART3 and
+PKA reads the same. Why a clock-off read returns the register value is not established (the register files may sit on a clock that stays running, or
+the bus bridge may answer them).
+
+The TV banks (`+48` bit 10 = restore ID 6, `+4c` bit 10 = ID 44, `+4c` bit 7 = ID 45) read, with all three clocks on, words `+00..+0c` of `39100000` and `39200000`
+as 0 and of `39300000` as `0`, `7`, `0x242430`, `6`. A later read of `39300000` with only ID 45 on (ID 6 off, ID 44 on) returned `6`, not `0`; `39100000` and
+`39200000` returned 0 each time they were read. SPI0, SPI1 and SPI2 status words (`+08`) read 0 with their gates cleared, and the status words of SPI3 (`3da00008`)
+and SPI4 (`3e100008`) and words of a fifth UART endpoint (`3e500000`, `3e500004`) read 0 without any gate cleared (bit set, or no gate known), also
+without a hang.
+
+Bit-walk of `+70` (flip one bit, read back, write the word back, 31 bits, bit 15 skipped): the flip holds in bits 0..14 and bit 16 (mask `0x17fff`); bits 17..31 never
+hold; every restore read back `0x8000`.
+
 ## Unknown
 
 PLL operating envelope, oscillator tolerance, PLL lock-time unit, reset
-values, clock tree, SetPllSpeed whitelist unit, per-id CLKCON2..5 fields, the `clkmon --off` path and the meaning of `+0x64` bits 17 / 16 as monitor 0 / 1 enable (inferred from the register composition only). Unexplained CLKCON bits, the `+70=0x8000` write and
+values, clock tree, SetPllSpeed whitelist unit, per-id CLKCON2..5 fields, the `clkmon --off` path and the meaning of `+0x64` bits 17 / 16 as monitor 0 / 1 enable (inferred from the register composition only). Unexplained CLKCON bits, the `+70=0x8000` write (bits 0..14 and 16 hold a written value; their effect was not observed) and
 `0x38501000=2` are recorded as written. A firmware frequency option does not
 prove support on all board revisions and voltages.
 
@@ -285,8 +348,13 @@ prove support on all board revisions and voltages.
 | ROM and PreEfi clock sequences differ | ROM `0x200000a4`; `bootloader mem:0x2200b17c` | observed |
 | Gate enable clears bits | ROM `0x2000169c`, restore `0x0802c5b4` | observed |
 | Paired gates and distinct namespaces | ROM helper plus 74-row restore table | observed |
-| Nominal frequencies | PLL parameters, `bootloader ClockAndReset.pe+0x5f6/+0xca8/+0xe24` | inferred from firmware; not measured |
+| Nominal frequencies | PLL parameters, `bootloader ClockAndReset.pe+0x5f6/+0xca8/+0xe24` | inferred from firmware; FCLK confirmed (274 cycle-counter counts per microsecond, device test); HCLK, PCLK not measured |
+| Register window values at rest: `+00` `40009000`, `+04` `00404040`, `+08` `80001014`, `+0c..+14` as step 9, `+20` `0900ce01`, `+24` and `+28` `02004801`, `+30` `00028488`, `+40` `00000011`, `+44` `00010001`, `+70` `00008000` | device test (read-only sweep of 24 words) | device |
 | Software reset key | restore `0x08070c04`, SecCore `0x220226b0` | observed `+50=0xa5`; reset-domain coverage unknown |
+| Registers of SHA, chip ID, UART3, the 3-D core identity, the encoder window and the MPEG-4 status read the same value with the gate bit set and cleared; the PKA operand RAM reads 0 with it set; no hang | device test (eight gate pairs, 128 reads each) | device; why the clock-off reads work is not established |
+| The 3-D core and MPEG-4 reads cost 52.1 and 38.1 cycles per load with the bit cleared and 26.1 with it set | device test (cycle counter, 128 loads) | device |
+| `39300000` read 0 with restore IDs 6, 44, 45 on and 6 with ID 6 off | device test (two reads in different tests) | device; not repeated |
+| `+70` holds a flip in bits 0..14 and 16 (`0x17fff`); bit 15 not flipped | device test (31 flips with restore) | device |
 | Diag clock IDs 0..0x14, PLL/source IDs 0..8, protocol slots | `diag TestClock.pe+0x10dc/+0x1094/+0xb24..0xdb4` | observed |
 | Clock-test register `+0x64` source bits | `diag TestMonitor.pe+0xd38..0xe48` | observed; enable bits inferred |
 | Idle clock words written before WFI | `diag IramRoutines.pe+0xbb8..0xd0c` | observed |

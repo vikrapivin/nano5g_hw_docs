@@ -57,11 +57,11 @@ All registers are 32-bit words. The map comes from the PL080 definitions
 0/1/2 are 8/16/32 bits; source width is `[20:18]`, destination width `[23:21]`.
 Source burst is `[14:12]`, destination burst `[17:15]`; standard codes 0…7
 represent 1,4,8,16,32,64,128,256 transfers. Source/destination increment are
-bits 26/27. Bit 31 requests terminal-count interrupt. DmaLight's masks/tables at module offsets `0x750…0x7d0` and its
+bits 26/27. Bit 31 requests terminal-count interrupt; with it clear, a 4092-word memory-to-memory transfer moved its data (4 of the 4096 words differed; inferred to be the last 4, after the first 4092) but the channel's bit in `+14` stayed clear for 200 ms (device test). DmaLight's masks/tables at module offsets `0x750…0x7d0` and its
 programmer at `0x554`.
 
 The shared core also defines source/destination AHB master bits 24/25
-and protection bits `[30:28]`; nano 5G wiring is not decoded. `CONFIG` bit 0 enables the channel; source request
+and protection bits `[30:28]`; both masters reach SDRAM and SRAM (device test, below); other wiring is not decoded. `CONFIG` bit 0 enables the channel; source request
 is `[4:1]`, destination request `[9:6]`, flow `[13:11]`. DmaLight uses flow 0 for
 memory→memory, 1 for memory→peripheral, 2 for peripheral→memory, 3 for
 peripheral→peripheral, plus bit 15 for terminal-count interrupt. The common core
@@ -75,7 +75,7 @@ writes zero; audio playback uses descriptor chaining.
 
 ### Register definitions
 
-PL080 core register definitions, taken from the Rockbox PL080 header (Rockbox contributors, GPL-2.0-or-later; not every field is used on the nano 5G):
+PL080 core register definitions, taken from a public PL080 header (GPL-2.0-or-later; not every field is used on the nano 5G):
 
 ```c
 /* general defines */
@@ -331,6 +331,8 @@ from byte length shifted by destination width; the core definition uses
 source-width units. They agree for same-width transfers, which are the only
 ones seen.
 
+A transfer with Control bit 31 set ends with the channel's enable bit (`CONFIG` bit 0) clear and `+1c` showing the channel idle (device test); that is the completion the measurements below use.
+
 DmaLight waits for terminal-count status, clears the channel bit in `+08`, then
 releases. A nonzero timeout returns without clearing the status; zero timeout
 waits indefinitely. Its stop routine clears CONFIG bit 0 and writes the
@@ -343,6 +345,50 @@ DMA and does not recycle them while the active chain can still reach them.
 Physical request timing and cache-coherence behavior are not validated on the
 device.
 
+### Source address forms (device test)
+
+DMAC0 channel 7, memory to memory, 32-bit width, burst 4, 16 words from a pattern buffer to a destination buffer pre-filled
+with `a5a5a5a5`; the source address is the buffer's physical address (`0x08173b60`) with the top byte changed:
+
+| Source top byte | Result |
+|---|---|
+| `08` (plain) | pattern copied (reference) |
+| `48` (bit 30 set) | pattern copied: bit 30 is ignored by the SDRAM path |
+| `c8` (bits 31 and 30 set) | pattern copied: bits 31 and 30 are ignored |
+| `28` (bit 29), `68` (bits 30, 29), `18` (bit 28), `38` (bits 29, 28) | the copy completes without an error or stall and the destination holds zeros: another address range, reading 0 |
+
+Bit 31 set alone (`88`, the uncached alias) was not part of this run.
+
+### Measured copies (device test)
+
+Channel 7 of each controller, memory to memory, flow 0, both increments on, with the controller's clock gate open and
+`+30 = 1`. Each figure is four consecutive 16 KiB copies (65,536 bytes), timed from the first register write to the end of
+the fourth; every copy was compared with its source (0 mismatching words in all of them). The destination is SDRAM
+(through its physical address) or SRAM at `0x22040000`; the source is SDRAM. Rates in MB/s (1 MB = 10^6 bytes):
+
+| Width, burst (source = destination) | DMAC0 to SDRAM | DMAC0 to SRAM | DMAC1 to SDRAM | DMAC1 to SRAM |
+|---|---:|---:|---:|---:|
+| 32-bit, burst 1 | 9.6 | 21.2 | 15.1 | 20.7 |
+| 32-bit, burst 4 | 51.4 | 64.6 | 52.7 | 64.8 |
+| 32-bit, burst 8 | 52.7 | 54.6 | 45.1 | 58.4 |
+| 32-bit, burst 16 | 51.4 | 64.6 | 52.7 | 19.9 |
+| 32-bit, burst 32 | 52.7 | 64.8 | 40.3 | 64.8 |
+| 16-bit, burst 4 | 26.6 | 29.0 | 27.1 | 31.9 |
+| 8-bit, burst 4 | 13.6 | 16.0 | 8.3 | 16.1 |
+
+For comparison the CPU copied the same 16 KiB with `ldm`/`stm`: 173.4 MB/s SDRAM to SDRAM through the uncached alias,
+168.0 MB/s to SRAM, 307.7 MB/s through the cached view (cache clean included in the time) and 299.3 MB/s with a library
+`memcpy` through the cached view. The PL080 rates for 32-bit bursts of 4 or more settle at 51 to 53 MB/s to SDRAM and about
+65 MB/s to SRAM, with outliers (DMAC1 burst 16 to SRAM 19.9 MB/s, burst 32 to SDRAM 40.3 MB/s, DMAC0 burst 8 to SRAM
+54.6 MB/s) that a single repetition cannot attribute; halving the width roughly halves the rate. Single 32-bit
+transfers run at 9.6 and 15.1 MB/s to SDRAM.
+
+Byte order: [byte-order.md](byte-order.md) lists which combinations of the two AHB masters and the two `DMACCONFIG`
+endian bits reverse the bytes of each word. The reversing setting that was fastest in the 1 KiB runs (16-bit source on master 1 into a 32-bit
+destination on master 2, master 1 endian bit set, burst 16) copied 16 KiB with every word reversed in 696 us (23.5 MB/s);
+a CPU `ldm`, `rev`, `stm` loop did the same in 174 us uncached (94.2 MB/s) and 158 us through the cached view (103.7 MB/s)
+(device test; DMAC0, results checked against the reversed source, 0 mismatching words).
+
 ## Finding ledger
 
 | Finding | Evidence | Type / limit |
@@ -354,3 +400,7 @@ device.
 | Additional PL080 fields | PL080 definitions (Register definitions below) | core definitions; not each seen on the nano 5G |
 | DmaHeavy tables equal DmaLight except endpoints 10 / 11 and 21 / 22 | `diag DmaHeavy.pe+0x984/0x9a4/0xa8c` | observed |
 | DmaHeavy chunking, LLI and config encoding | `diag DmaHeavy.pe+0x2d8..0x8c4` | observed |
+| A PL080 source address with bit 30 (`48..`) or bits 31 and 30 (`c8..`) set reads the SDRAM word; with bit 29 or bit 28 set (`28`, `68`, `18`, `38`) it reads zeros; no form stalled or errored | device test (DMAC0, 16 words per form) | device |
+| With Control bit 31 clear, a 4092-word copy moved its data and `+14` stayed clear for 200 ms; with bit 31 set the channel finished with CONFIG bit 0 clear | device test (two attempts of the same copy) | device |
+| Memory-to-memory copies of 16 KiB x 4 on DMAC0 and DMAC1, seven width/burst settings, destination SDRAM or SRAM: 32-bit bursts of 4 or more 51..53 MB/s to SDRAM and about 65 MB/s to SRAM (outliers 19.9..58.4), 16-bit about half, 8-bit about a quarter, single 32-bit 9.6..21.2 MB/s; all copies exact | device test (28 measurements of four copies each, 0 mismatching words) | device |
+| CPU copy of 16 KiB: 173.4 MB/s uncached, 168.0 to SRAM, 307.7 cached view, 299.3 `memcpy` | device test | device |

@@ -79,12 +79,28 @@ At successful handoff the ROM disables SPI (`+00=0`) and records the selected
 source. Early-failure cleanup is not uniformly explicit; not every error path
 visibly deasserts CS.
 
+## Idle register read-back and writable bits (device test)
+
+With the clock gates of SPI0, SPI1 and SPI2 cleared, the status word `+08` of each read 0 (FIFO fields empty). SPI2 (`0x3d200000`, idle) read, in offset order:
+`+00` 0, `+04` `0x8`, `+08` 0, `+0c` `3`, `+30` `1`, `+34` 0, `+38` 0, `+3c` 0, `+40` 0, `+44` `5`. The status word `+08` of SPI3 (`0x3da00008`) and SPI4
+(`0x3e100008`) also reads 0, read without any gate being cleared and without a hang. Flipping each bit of four SPI2 registers and writing the old word back:
+
+| Offset | Bits that hold a flip | Mask | Value written by the ROM init |
+|---|---|---|---|
+| `+04` | 0..21, 26..28 | `0x1c3fffff` | `0x00040618` |
+| `+0c` | 0..3 | `0xf` | `6` |
+| `+3c` | all 32 | `0xffffffff` | `0xffffffff` |
+| `+40` | all 32 | `0xffffffff` | `0xffffffff` |
+
+The registers at rest do not hold the ROM's init values (`+04` reads 8, `+30` reads 1), and every restore read back the original word. `+3c` and `+40` are plain 32-bit storage, `+0c` a
+4-bit field and `+04` has 25 writable bits (0..21 and 26..28; bits 22..25 and 29..31 do not hold).
+
 ## Not established
 
 NOR part, capacity, page/sector geometry, erase/program opcodes, write-enable
 sequence, voltage, maximum SCK rate, FIFO depth, count semantics, DMA/IRQ
-interface, CPOL/CPHA, SPI3/4 board connection. The values `0x40618`, +0x0c = 6
-and the all-ones writes to +0x3c/+0x40 have no field names.
+interface, CPOL/CPHA, SPI3/4 board connection. The values `0x40618` and +0x0c = 6
+have no field names, and the purpose of the 32-bit registers +0x3c/+0x40 is unknown.
 SPI0/1/2 TX/RX data registers (+0x10/+0x20) do appear as DMA endpoints in the
 bootloader DmaLight table (see [DMA](dma.md)); the ROM boot path itself uses no DMA.
 
@@ -97,3 +113,4 @@ bootloader DmaLight table (see [DMA](dma.md)); the ROM boot path itself uses no 
 | FIFO-status tests and counts | ROM `0x20004ed8/0x20004f30/0x20004e94/0x20004eb0` | observed; names partly inferred |
 | Read/status/ID command framing | ROM `0x20004fec/0x20005078/0x20005124` | observed; no attached-flash trace |
 | NOR population on N33 | not seen in firmware | unknown |
+| SPI2 idle words and writable masks (`+04` `0x1c3fffff`, `+0c` `0xf`, `+3c` and `+40` all 32 bits); `+08` of SPI0..SPI4 reads 0 | device test (10 words, 128 flips with restore, 5 status words) | device; field meanings unknown |

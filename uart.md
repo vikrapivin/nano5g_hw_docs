@@ -40,6 +40,23 @@ Neither loop has a timeout. The descriptor byte at +9 selects the controller;
 flags at +18 and channel/request bytes around +1c..+21 are software RAM
 fields, not UART offsets.
 
+## Idle register read-back and writable bits (device test)
+
+The last controller of the selector, `0x3dd00000` (UART3, not the dock UART), with its gate halves cleared (`+4c` bit 31, `+6c` bit 10), reads `+00` 0, `+04` 0,
+`+08` 0, `+0c` 0, `+10` `6`, `+28` 0. Each bit of these words was flipped, read back and restored (`+18` and the data word `+20` were not touched):
+
+| Offset | Bits that hold a flip | Mask | Startup value of the restore image |
+|---|---|---|---|
+| `+00` | 0..8 | `0x1ff` | `3` |
+| `+04` | 0..5, 7, 10..19, 21 | `0x2ffcbf` | `405` |
+| `+08` | 0, 4..9 | `0x3f1` | `7` (bits 1 and 2 did not hold) |
+| `+0c` | 0, 4 | `0x11` | `1`, or `11` |
+| `+10` | none | 0 (reads `6` before and after) | `170` |
+| `+28` | 0..19 | `0xfffff` | `0003000f`, later `(divide - 1) \| 30000` |
+
+The mask of `+28` is the 20 bits the divider formula fills, and `+0c` holds exactly the two bits the two startup values use. Every restore read back the original word. The fifth endpoint at
+`0x3e500000` reads 0 in `+00` and `+04` and the read does not hang although no gate was cleared for it.
+
 ## Diagnostics serial services
 
 - `TestUart baud <rate>`: finds the EFI SerialIo handle whose device path has an ACPI node `_HID = 0x050141d0` (PNP0501) and `_UID = 0`, then calls SetAttributes with the baud in the rate slot and constants `0x10` (FIFO depth), `1000000` (timeout µs), `1`, `8`, `1` (`diag TestUart.pe+0x2e0..0x37e`, constants `+0x3c0/+0x3c4`). The mapping of UID 0 to a physical controller is not shown, and the first SetAttributes argument was clobbered in the compiled code (argument order not confirmable).
@@ -57,3 +74,5 @@ flow control.
 | Rate/configuration/DMA choice | `disk mem:0x080724cc` | observed; service semantics partly decoded |
 | TX wait bit and data register | `disk mem:0x080725a0` | observed; no serial measurement |
 | `TestUart` SerialIo arguments (PNP0501, UID 0) and `SerialTextInOut` ESC decoding | `diag TestUart.pe+0x2e0..0x37e`; `diag SerialTextInOut.pe+0x5dc..0x700` | observed; UID to controller mapping not shown |
+| UART3 idle words and writable bits: `+00` `0x1ff`, `+04` `0x2ffcbf`, `+08` `0x3f1`, `+0c` `0x11`, `+10` none (reads 6), `+28` `0xfffff` | device test (6 registers, 192 flips with restore) | device; field meanings beyond the startup values unknown |
+| The fifth endpoint `0x3e500000` reads 0 at `+00`, `+04` without a hang | device test | device |

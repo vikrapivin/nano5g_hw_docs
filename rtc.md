@@ -39,10 +39,20 @@ calendar registers. GetTime copies the bytes directly without BCD conversion.
 So the bootloader masks bit 6 of `50` on read only and ORs `40` into `56`; the disk
 write above ORs `40` into the first byte (reg `50`, `mem:0x080713f0`) for the time and into reg `5a` for the alarm.
 
+## Device read-back
+
+The block `50..5b` was read on one unit in three reads. Register `50` read `0x6a`, then `0x6b` 1.04 s later, then `0x6d` about 2 s after that: bit 6
+is set in every read and the low six bits count 42, 43, 45, so the seconds are a binary count that advances once per second, not BCD. The
+other registers read `51` = `0x0d` (minute 13), `52` = 4 (hour), `53` = `0x17` (day 23), `54` = 2 (month), `55` = `0x16` (year 22, 2000 offset);
+`56..5a` read `00 00 01 01 00` and `5b` reads `0xe4`. Register `5c` read `0xa0` and `0xa1` in the first two reads, advancing with `50`. About half an hour later two complete reads of the block 1.1 s apart gave
+`59 2c 04 17 02 16 00 00 01 01 00 e4` and `5a 2c 04 17 02 16 00 00 01 01 00 e4`: seconds 25 then 26 (the 1.1 s read interval advanced the count by one), minute 44, the other fields unchanged
+(a PMU dump in the same round read `56`/`57` for register `50`, 22 and 23 s). Registers `5d:5c` form a 16-bit counter that advanced by 1839 while the clock advanced by 1839 s between the rounds
+(see [PMU](pmu.md)), so they count seconds (inferred; the counter's origin and reset are not known). The block `56..5b` did not change between the rounds (device test).
+
 ## Unknown
 
 Retention across rail loss, oscillator source and frequency, read atomicity
-across rollover, the alarm IRQ bit, and the meaning of the two bit 6 uses.
+across a rollover, the alarm IRQ bit, the meaning of the two bit 6 uses (bit 6 of `50` reads set), and where the seconds counter `5d:5c` starts.
 Suspend/wakeup integration is not traced.
 
 ## Finding ledger
@@ -50,7 +60,8 @@ Suspend/wakeup integration is not traced.
 | Finding | Evidence | Type |
 |---|---|---|
 | Byte offsets, read spans, write order | Disk functions above | observed (decompilation); no device RTC test |
-| Binary calendar with year offset 2000 | `bootloader DxeD1759.pe+0x148c` | observed; no device retention test |
+| Binary calendar with year offset 2000 | `bootloader DxeD1759.pe+0x148c` | observed; device read-back agrees (binary fields, seconds advance by 1 per second, bit 6 of `50` set); no device retention test |
 | Two bit 6 placements | `mem:0x080713f0` | observed; meaning unknown |
+| Two complete block reads 1.1 s apart: seconds 25 then 26, other fields equal; `5d:5c` advances at one count per second | device test (second round; 1839 s between rounds) | device; counter role inferred |
 | Structure offset 3 unused | `mem:0x080712ee` | observed (this helper only) |
 | Bootloader GetTime/SetTime: 12-byte block `50..5b`, `40` OR-ed into `56` | `bootloader DxeD1759.pe+0x1488..0x1614` | observed |

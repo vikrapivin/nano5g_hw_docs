@@ -85,6 +85,39 @@ pending all ones). To read the board straps it clears PCON3 bits 31:8, waits
 `PCON3=0x33333332`. The value is stored in RAM `0x2200cc40` and PMU register
 `0x7f`. This board-ID sample is separate from the ROM's three boot-source pins.
 
+### Port snapshot at rest (device test)
+
+All 144 words `0x3cf00000..0x3cf0023c` and the two words at `+0x380/+0x384` were read at rest after
+the boot sequence. `+0x08`, `+0x14`, `+0x18` and `+0x1c` of every port read 0. `+0x380` reads `0x00155195` and
+`+0x384` reads `0x00000555`, the boot literals.
+
+| Port | PCON | PDAT | `+0x0c` | `+0x10` |
+|---:|---|---|---|---|
+| 0 | `11021111` | `30` | `20` | 0 |
+| 1 | `10112211` | `0c` | 0 | `40` |
+| 2 | `21111111` | `80` | 0 | 0 |
+| 3 | `33333332` | `b3` | 0 | 0 |
+| 4 | `11333133` | `3b` | 0 | 0 |
+| 5 | `11111211` | `04` | 0 | 0 |
+| 6 | `22222221` | `ec` | 0 | 0 |
+| 7 | `22222222` | `01` | 0 | 0 |
+| 8 | `01333312` | `7c` | `80` | 0 |
+| 9 | `11121220` | `82` | 0 | 0 |
+| 10 | `21101010` | `81` | 0 | `20` |
+| 11 | `11110222` | `0f` | 0 | 0 |
+| 12 | `11111332` | `06` | 0 | 0 |
+| 13 | `11111111` | `00` | 0 | 0 |
+| 14 | `22011111` | `80` | 0 | 0 |
+| 15 | `11111111` | `00` | 0 | 0 |
+| 16 | `11211111` | `04` | 0 | 0 |
+| 17 | `00111111` | `00` | 0 | 0 |
+
+Compared with the PreEfi literals above: every `+0x0c` and `+0x10` word equals its literal. A PCON nibble written as `e` (output
+low) or `f` (output high) reads back as 1, with PDAT bit 0 for `e` and 1 for `f`; this holds for 140 of the 144 nibbles. The
+four exceptions are port 8 nibbles 4 and 5 (read 3) and port 17 nibbles 6 and 7 (read 0). PDAT of port 3 reads `0xb3`: bits
+7:5 = 5 select NAND by the ROM's rule, and `(0xb3 & 0xff) >> 2` = `0x2c`; port 3's PCON read `0x33333332`, not the input
+configuration PreEfi sets for its sample, so the value is not shown to equal the boot-time board ID.
+
 ## Recovered connections
 
 | Logical pad(s) | Interface / signal | Meaning and open points |
@@ -161,6 +194,8 @@ GPIO-to-interrupt-group mapping, reset defaults.
 | 18 ports, stride, single-pin command | restore `0x08070d28/0x08071ab4`; ROM `0x20001c3c` | observed |
 | Startup pad tables | PreEfi table addresses and original image bytes | observed (read from bytes, all 54 words); +0xc/+0x10 meaning unknown |
 | Board and boot strap sampling | PreEfi `0x2200b320`; ROM `0x20003298/0x200035e4` | observed; resistor wiring unknown |
+| Port 3 reads PCON `0x33333332`, PDAT `0xb3` at rest | device test | device; sampled with the pins in function 3, not the input setup |
+| PCON nibbles written `e`/`f` read back 1 with PDAT 0/1 (140 of 144 nibbles); `+0x0c` and `+0x10` words equal the PreEfi literals; `+0x380` `0x00155195`, `+0x384` `0x555` read back | device test (read-only sweep of 146 words) | device |
 | GPIO function 1 is output in the ROM CS path | ROM `0x20001ba0` and data toggles | observed |
 | Peripheral pin groups | cited subsystem routines | observed logical pads; not a netlist |
 | GPIO protocol slots; `+0x0c` / `+0x10` mutually exclusive per pin | `bootloader Gpio.pe+0x240..0x314` | observed |

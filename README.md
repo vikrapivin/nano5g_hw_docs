@@ -25,6 +25,8 @@ such.
   [compositor/scaler](display-compositor.md), [scaler/colour converter](scaler.md), [LCD controller](lcd-controller.md),
   [panels](lcd-panels.md), [TV pipeline](tvout.md),
   [TV scaler](tv-scaler.md), [TV mixer](tv-mixer.md), [TV encoder](tv-encoder.md).
+- **3-D graphics:** [GPU reference](gpu/README.md) (MBX Lite and VGP Lite) and the self-contained
+  [GPU book](gpu-book/README.md) (numbered chapters, finding list, open questions; PDF `gpu-book/N5G_GPU.pdf`).
 
 [Open questions](unknowns.md): what is still unknown per block.
 

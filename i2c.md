@@ -21,10 +21,10 @@ DS carries one data byte per transfer step.
 | `+0x08` | ADD | own-address register; firmware writes `0x40` (not the next slave's address). |
 | `+0x0c` | DS | slave wire address, then byte TX/RX data. Init writes `0x40`. |
 | `+0x10` | unnamed ready/interlock | PreEfi waits for the whole word to equal 0 before register writes. Bit meaning unknown. |
-| `+0x14` | unnamed | init writes `1`. |
-| `+0x18` | unnamed | init writes `0`. |
+| `+0x14` | unnamed | init writes `1`. Device: reads `1` at rest; only bit 0 holds a written value. |
+| `+0x18` | unnamed | init writes `0`. Device: reads `0` at rest; bits 0 and 4..9 hold a written value (`0x3f1`). |
 | `+0x20` | extra status/interrupt control | IRQ init `0x3f00`; byte acknowledge `0x100`; wait paths test bits 8 and 13. W1C/control field split not decoded. |
-| `+0x28` | unnamed | disk init writes `0`; PreEfi does not touch it. |
+| `+0x28` | unnamed | disk init writes `0`; PreEfi does not touch it. Device: reads `0` at rest; only bit 0 holds a written value. |
 
 ## Clocks and interrupts
 
@@ -36,6 +36,34 @@ Restore registers VIC21/22 as the I2C0/1 interrupts at `mem:0x08031844`.
 SCL frequency is not derived: the source clock and divider encoding behind
 `CON=0x181` are unknown. SDA/SCL pad mapping, pull-ups, rise time and
 clock-stretch bounds are not established.
+
+## Idle register read-back (device test)
+
+I2C1 with both clock-gate halves open and no transfer running reads, word by word: `+00` `0x181`, `+04` `0x11`, `+08` `0x40`,
+`+0c` `0x40`, `+10` `0`, `+14` `1`, `+18` `0`, `+1c` `0`, `+20` `0`, `+24` `6`, `+28` `0`. `+00`, `+08`, `+0c`, `+14`, `+18` and
+`+28` equal the initialization values above; `+04` reads `0x11` where the initialization ends with `0x10`; `+24` is not written by any
+image (it reads `6`). Flipping each bit of `+14`, `+18` and `+28` and writing the old word back showed that the flip holds in bit 0 of `+14`
+(mask `0x1`), in bits 0 and 4..9 of `+18` (mask `0x3f1`) and in bit 0 of `+28` (mask `0x1`); every restore read back the original word.
+The read of `+04` and the clock gates were not varied.
+
+## Bus scan and first-transaction behaviour (device test)
+
+A one-byte read of every 7-bit address `0x00..0x7f` on both controllers (253 NACKs, no timeout, 13.6 ms) is acknowledged by `0x09`
+and `0x73` on bus 0 and by `0x39` on bus 1. The same scan with an address-only write (no data byte on the wire; 252 NACKs, 13.1 ms)
+is acknowledged by the same three addresses and also by `0x6f` on bus 1: that part accepts its address but NACKs a one-byte read (a
+single raw read of `0x6f` was NACKed as well). No other address answers on either bus. The audio codec `0x4a`, the FM tuner `0x63`, the
+camera-sensor address `0x3c` and the accelerometer recovery address `0x19` did not answer in either mode, and reading all 80 codec
+registers `0x00..0x4f` was NACKed 80 times; whether the parts were unpowered or held in reset at that time was not measured (the
+expected reason, inferred). A one-byte read without a register index returned `0x00` from `0x09`, `0xe1` from `0x73` and `0x01` from `0x39`.
+
+The first transaction after a controller is re-initialised (the nine init writes) is NACKed. In one round all four register dumps of an answering
+device lost their first register (PMU three times, accelerometer once), the first register of each PMU dump read normally on the
+second pass one second later (register `00` read `0x63`, register `33` read `0x12`), the PMU register-log runs failed at their first read in
+four of four runs, and a read-back of the RTC block lost its first sample. In a round with an older arrangement the first two transfers failed (an address NACK, then an index NACK, both reported for
+registers `00` and `01`; the second PMU dump lost one register). In a later round every test began with one discarded PMU read after the initialisation: it returned the
+address NACK in all seven tests, and every following transfer succeeded with no retry: both PMU dumps (255 registers, two passes, 510 reads), the 10-sample charge-register log (80 reads), the 100-sample
+ADC log (800 register reads, 700 conversions), the ACC_ID and DP/DM runs (160 register reads each) and both RTC reads. Whether a first
+transaction that is a write is NACKed too was not tested, and the cause inside the controller is not known.
 
 ## Initialization order
 
@@ -134,3 +162,6 @@ The diagnostics' IRAM sleep code bit-bangs I2C0 `0x3c600000` for PMU writes dire
 | Diagnostics client table, bus per device | `diag TestI2CStress.pe+0xd98..0xf40` | observed |
 | Register read = write + separate read, write = `[reg,value]` | `diag TestI2C.pe+0x10c8`, `TestI2CStress.pe+0x13e0` | observed |
 | Timer-service waits (`diag CD3282.pe` args 1/10/40/50/150/200, `TestI2CStress` 0xfa): units not confirmed (Stall-based service is microseconds) | `diag CD3282.pe+0xc34` | not decoded |
+| Both controllers scanned: `0x09`, `0x73` (bus 0) and `0x39` (bus 1) ACK a one-byte read; `0x6f` (bus 1) ACKs only an address-only write; nothing else answers on either bus; `0x4a`, `0x63`, `0x3c`, `0x19` NACK in both modes | device test (256 addresses, two modes) | device; the reason the codec and FM tuner did not answer is not measured |
+| The first transaction after the nine init writes is NACKed (an older arrangement lost the first two); later ones are not | device tests (4 of 4 register dumps lost their first register and 4 of 4 register-log runs failed at the first read; then 7 of 7 tests with a discarded first read had no further failure in about 2,000 transfers) | device; cause inside the controller unknown |
+| I2C1 idle words `+00..+28`: `0x181`, `0x11`, `0x40`, `0x40`, 0, 1, 0, 0, 0, 6, 0; held bits `+14` `0x1`, `+18` `0x3f1`, `+28` `0x1` | device test (11 words, 96 bit flips with restore) | device; meaning of the bits unknown |

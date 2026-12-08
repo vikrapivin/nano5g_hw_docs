@@ -113,6 +113,12 @@ Headphone volume is `clamp(-67 + (v*70>>8) + trim,-60,12) & 0x7f`; line volume i
 identical (`diag DxeCS42L58.pe+0xc5c,+0xa8c,+0xb5c,+0x18c4`). `v` is 0..255; trim is in firmware level units (dB-sized
 steps). Mute is separate bit 7.
 
+## Device response
+
+On a unit in the state the previous software left it, the codec address `0x4a` on bus 0 NACKed all 80 register reads `0x00..0x4f`, and the address scan
+of both buses in two modes (one-byte read, address-only write) found no `0x4a` (device test). No codec register has been read on a device. Whether the
+part was unpowered, held in reset or not clocked at that time was not measured; the PMU enable bits and the codec reset line were not varied.
+
 ## Unknown
 
 Die identification, analog pinout, input bias, physical level calibration, and
@@ -124,3 +130,4 @@ unused codec registers. `TestAudioIpod` routing tables (`_RouteInputsToOutputs`)
 |---|---|---|
 | Bus, reset, MCLK, rail and register sequence | OSOS addresses above | observed |
 | Diagnostics driver: reset 10 us pulse on `0xe0004` then reg 04 = 0, reg 07 bit 0 bracket, extra registers 0d/0e, 12/13, 18/19, 20 | `diag DxeCS42L58.pe+0x166c,+0x820,+0xa24,+0xde8` | observed |
+| `0x4a` does not answer on bus 0 (80 of 80 register reads NACKed; absent from both bus scans) in the unit's resting state | device test | device; the power or reset state of the part is not known |

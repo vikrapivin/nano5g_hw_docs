@@ -33,10 +33,10 @@ in µs (`diag IramRoutines.pe+0x5c0..0x650`, `+0xd24`).
 
 | Register(s) | Observed use | Meaning/limit |
 |---|---|---|
-| `00` | Chip ID, read by the register protocol | `pmurw --id` prints "Chip ID: 0x%x" (`diag TestPmuGpioRW.pe+0xdbc..0xe16`); value not in the code. The LDO1 enable reads it as a revision gate (rail section) |
+| `00` | Chip ID, read by the register protocol | `pmurw --id` prints "Chip ID: 0x%x" (`diag TestPmuGpioRW.pe+0xdbc..0xe16`); value not in the code; the device reads `0x63` (device test, below). The LDO1 enable reads it as a revision gate (rail section) |
 | `01..03` | Save on warm boot; write `ff` to clear | Event latches (CLRPMIRQ in the diag, `diag TestGpio.pe+0x1d78..0x1db8`); some bits not decoded |
 | `02 bit7` | Select warm/cold startup path | Warm-event flag in PreEfi |
-| `07..09` | Interrupt mask bytes | Initialization variants below |
+| `07..09` | Interrupt mask bytes | Initialization variants below; a set bit disables the matching latch bit of `01..03` (inferred, see [Event latches](#event-latches-mask-and-the-os-event-path)) |
 | `04 bit3 / bit6` | Select based on reg 0a bit 3 | Usable VBUS / raw input-present indication; bit 6 is `USB DETECT` in the diag (`diag TestGpio.pe+0x1162..0x1250`). Reg 4 bit 3 set with line class 3 selects the brick classification below |
 | `04 bit5` | Accessory detection path | `ACC DETECT` in the diag; `TestAccsw --auto` prints "Acc detect: 1/0" from it (`diag TestAccsw.pe+0xbac..+0xcb0`). Electrical threshold unknown |
 | `04 bit2` | `ACCEL_INT_P` after `0c &= f5` | Accelerometer interrupt, PMU side (`diag TestGpio.pe+0x1162..0x1250`) |
@@ -67,6 +67,51 @@ in µs (`diag IramRoutines.pe+0x5c0..0x650`, `+0xd24`).
 | `7c..7e` | Saved startup event bytes | RAM-like scratch role in PreEfi |
 | `7f` | Write board-byte from RAM 2200cc40 | Software-provided board identifier |
 | `80, a0 bit0` | Startup latch sequence below | Test/OTP latch (inferred) |
+
+## Register read-back at rest (device test)
+
+All 255 registers `00..ff` except `32` (the command register, not read) were read on one unit, in two passes about 1.04 s apart, in two rounds of reads. The first round lost the first read of each test to the NACK described in [I2C](i2c.md); the second round
+discarded one read first and read all 255 registers in both passes without a failure (register `00` read `0x63` and `33` read `0x12` there as well). Values are the first round's unless
+stated. Nonzero values, hex; registers not listed read 0:
+
+| Register(s) | Read | Remark |
+|---|---|---|
+| `00` | `63` | chip ID; the first read lost to the NACK read `00` on the second pass |
+| `01`, `02`, `03` | `49`, `44`, `14` (second round `01`, `40`, `00`) | event latches as found |
+| `04`, `05`, `06` | `48`, `01`, `32` | `04` bits 3 and 6 set (USB connected); `05` bit 0 set (hold released), bits 2:1 clear |
+| `07..0a` | `00` | interrupt masks and system control read 0 (the startup write is `50 fe 2b`, `70`) |
+| `0b..0f` | `22`, `02`, `27`, `c0`, `04` | rail nibble bytes |
+| `10`, `11` | `7f`, `07` | enable bits: rails 1, 2, LDO1..LDO5 and LDO7..LDO9 on, LDO6 off |
+| `14` | `13` | core 1200 mV by the formula in [Rails](#rails) |
+| `15`, `16`, `17` | `0f`, `0f`, `0f` | `15` is the register of unknown role |
+| `18`..`21` | `0d`, `14`, `12`, `12`, `10`, `12`, `10`, `14`, `1a`, `06` | rail voltage codes: rail 2 1850 mV, LDO1 3000, LDO2 3000, LDO3 3000, LDO4 2800, LDO5 3000, LDO6 3300, LDO7 3000, LDO8 3300, LDO9 1800 (mV by the formulas, inferred); `1e` and `1c` equal the accessory and camera values written by the diagnostics |
+| `22`, `23` | `05`, `b4` | `22` equals the value the restore image writes |
+| `30`, `31` | `20`, `01` | backlight brightness and on |
+| `33` | `12` | selector 2 (500 mA), k = 4 |
+| `34`, `35` | `7c`, `e1` | charge setting; current-like word |
+| `36`, `37` | `0e`, `0e` | |
+| `43`, `44` | `ff`, `66` | ADC configuration (the startup code writes `44 = 72`) |
+| `45..48` | `1f`, `1a`, `1c`, `9a` | |
+| `50..55` | `6a`/`6b`, `0d`, `04`, `17`, `02`, `16` (second round `56`/`57`, `2c`, then the same) | RTC block, see [RTC](rtc.md) |
+| `56..5a` | `00`, `00`, `01`, `01`, `00` | alarm bytes |
+| `5b..5f` | `e4`, `a0`/`a1`, `5a`, `3f`, `00` (second round `5c` `d0`/`d1`, `5d` `61`) | `5b` is the byte after the alarm block; `5d:5c` is a 16-bit seconds counter (below) |
+| `60`, `61` | `00`, `01` | persistent scratch bytes |
+| `7f` | `2c` | board byte written by the startup code |
+| `89` | `01` | |
+| `a0..bf` | `9c 8b 65 9d 22 f2 27 c0 7f d0 86 93 4a a9 50 42 aa 89 b4 66 1f 1a 1c 9a 6f 06 d9 88 7f 0e 0e 4b` | stable over both passes |
+
+Between the two passes only `50` (`6a` to `6b`) and `5c` (`a0` to `a1`) changed. The block `a0..bf` is not a copy of the registers below it:
+bytes `b3..b7` equal `44..48` (five bytes in a row), `a6..a7` equal `0d..0e` and `bd..be` equal `36..37`; no other repeat of two or more bytes exists.
+`01..03` read the same on both passes, so reading them cleared nothing. In the second round again only `50` (`56` to `57`) and `5c` (`d0` to `d1`) changed between the passes, and
+compared with the first round only `01..03`, `50`, `51`, `5c` and `5d` differ; the block `a0..bf` and every other register are identical. The 16-bit value `5d:5c` was `0x5aa1` at the first round's second pass
+and `0x61d0` at the second round's first pass, an advance of 1839, while the clock registers advanced from 13 min 43 s to 44 min 22 s, 1839 s: `5d:5c` counts seconds (inferred from the equal advance; its origin is not known).
+
+The values found at start-up differ between two boots of the same unit, before the software of that boot wrote anything: one boot read `02 = 44`,
+`30 = 20`, `31 = 01`, `33 = 12`, `34 = 7c`, the boot after a reset read `02 = 40`, `30 = 00`, `31 = 00`, `33 = 10`, `34 = 54` (device
+test; the PMU keeping earlier writes in the first case is the likely reason, not established).
+
+A log of registers `04 05 06 33 34 35 40 44` every 100 ms for ten samples (0.4 to 900.4 ms) read `48 01 32 12 7c e1 00 66` in every sample: nothing changed in 0.9 s. The ADC logs of the same round
+are under [ADC](adc.md#device-readings). The first round's register-log and conversion tests had failed at their first read because of the first-transaction NACK.
 
 ## Early initialization, including unresolved writes
 
@@ -176,6 +221,66 @@ ratio = DM_raw * 100 / DP_raw, both raw 10-bit from the DP/DM ADC channel
 91..111 % with DM_raw < 367 -> type 0 (500 mA); otherwise unknown (`ff`).
 Applied only when reg 4 bit 3 is set and the line class is 3.
 
+## Event latches, mask and the OS event path
+
+The iPod OS uses the three event latches `01..03` and the three mask bytes `07..09` as one 24-bit event word. Facts below are
+observed in code unless marked inferred. The power task body is `osos mem:0x0801845c`, the pin callback `0x080001fe` and the event step `0x08012a90`.
+
+**Interrupt line.** The OS power task (`osos mem:0x0801845c`) writes `0c = 05` and `0e = d0` (`osos mem:0x0819f714`, the same routine the radio path
+uses), then the start-up masks (`22 = 05`; `07..09 = 10 fe 2b`; `01..03 = ff`; `osos mem:0x08010874`), then registers GPIO pin `0x47` (port 8 bit 7, `PM_IRQ_L`)
+as an input with a callback (`osos mem:0x08018482..0x08018486`, registration routine `0x0819f2a2`). The callback (`osos mem:0x080001fe`) only clears the pin's
+bit in the GPIO interrupt group mask (`osos mem:0x220032cc`), so the line is masked until the task has read the latches. If VBUS is already present
+at start-up (`0x08193ad8`, true when `0x081addc4` returns nonzero) the task dispatches event word `0x20` once (`osos mem:0x0801848a..0x08018494`). The task then loops: wait on a semaphore (`osos mem:0x0818f694`),
+run the event step (`osos mem:0x08012a90`), repeat.
+
+**Event step** (`osos mem:0x08012a90`): read `01..03` (3 bytes in one transfer) and write the same 3 bytes back at once
+(`osos mem:0x08121bc4`, `pmu_read(1,3)` then `pmu_write(1,3)`). Writing back exactly what was read clears exactly the bits that were read as set, so a
+bit that sets between the read and the write survives (write-1-to-clear, observed behaviour of the code; the clear semantics themselves are inferred
+from this read-then-write-back pattern and from the all-ones writes in the start-up sequence). It then translates the bytes into the OS event word
+(`osos mem:0x0819c334`), sets the GPIO group enable bits for pin `0x47` again (`osos mem:0x0819c3ac`: GPIO interrupt block `+0xc0`, `+0xe0`, `+0xa0`
+words of the pin's group, bit = pin's interrupt number) and calls the dispatcher (`osos mem:0x0819c3f0`). The same translation is applied to the saved start-up bytes
+`7c..7e` (`osos mem:0x081031fc`) and by the sleep/wake routine (`osos mem:0x080e4420` -> `0x081e5524`).
+
+**Mask polarity (inferred from consistency, high confidence).** A set mask bit disables the event. The OS values `07 = 10`, `08 = fe`, `09 = 2b`
+leave enabled exactly the latch bits that the translator uses: all of `01` except bit 4 (the translator has no bit 4 of `01`), bit 0 of `02` and
+bits 2, 4, 6, 7 of `03` (mask `2b` = bits 0, 1, 3, 5 disabled). The bootloader value `07 = 50` additionally masks `01` bit 6.
+
+| Latch bit | Mask byte / bit | OS event bit(s) set | What the dispatcher does with it | Status |
+|---|---|---|---|---|
+| `01` bit 0 | `07` bit 0 | `0x400` | application-state test, no PMU read | observed; physical source not identified |
+| `01` bit 1 | `07` bit 1 | `0x80` and `0x100` | FireWire-detect level (reg `06`, bit selected by `osos mem:0x0824f080`): `0x80` acts when the level is set, `0x100` when it is clear | observed code, source inferred as the FireWire/dock detect |
+| `01` bit 2 | `07` bit 2 | `0x04` | rate-limited call (`osos mem:0x0821396c`) | observed; source not identified |
+| `01` bit 3 | `07` bit 3 | `0x20` | USB/external power attach handler | observed code |
+| `01` bit 5 | `07` bit 5 | `0x08` and `0x10` | reads reg `04` bit 5 (`osos mem:0x0818fc68`), reports "accessory present" when it is 0 | observed |
+| `01` bit 6 | `07` bit 6 | `0x20` | USB/external power attach handler | observed code |
+| `01` bit 7 | `07` bit 7 | `0x02` | tests reg `04` through the VBUS test and the host-controller port state (`osos mem:0x081a9160`), posts a semaphore | observed; role inferred as a USB state change |
+| `02` bit 0 | `08` bit 0 | `0x200` | hold switch changed: reads reg `05` bit 0 (set = released), reconfigures the wheel pads | observed |
+| `03` bit 2 | `09` bit 2 | `0x40` | USB/external power detach handler | observed code |
+| `03` bit 4 | `09` bit 4 | `0x40` | USB/external power detach handler | observed code |
+| `03` bit 6 | `09` bit 6 | `0x2000` | not handled by the dispatcher | observed; consumer not found |
+| `03` bit 7 | `09` bit 7 | `0x1000` | not handled by the dispatcher | observed; consumer not found |
+
+The attach handler (`0x20`) runs only when the level test returns present, the detach handler (`0x40`) only when it returns absent, so each latch
+event is a change notice and the level is read from reg `04` afterwards (observed in `osos mem:0x0819c3f0`). The level test (`osos mem:0x081addc4`)
+reads reg `0a` bit 3 (input off) and reg `33` bits 1:0 (`osos mem:0x081abab0`): with the input off it tests reg `04` bit 6, otherwise reg `04` bit 3
+(bit 6 when the mode is 1, bit 3 for modes 4 and 6), and reports present only when the result is set and a software flag is clear. The attach handler then waits 100 ms
+and tests the host controller's port state before choosing the 100/500/1000 mA classification (`osos mem:0x081a9170`).
+
+**Events to registers (observed code, source assignments inferred):**
+
+| Event | Latch / level | Notes |
+|---|---|---|
+| HOLD switch | latch `02` bit 0; level reg `05` bit 0 (1 = released) | no debounce wait in the handler (`osos mem:0x082062c0`) |
+| USB / external power attach | latch `01` bits 3 or 6; level reg `04` bit 3 or 6 | 100 ms settle in the handler |
+| USB / external power detach | latch `03` bits 2 or 4; same level | |
+| Dock accessory (ACC DETECT) | latch `01` bit 5; level reg `04` bit 5 | present when the bit is 0 |
+| FireWire/dock power | latch `01` bit 1; level reg `06` bit 3 (bit 0 on board `0x17` revision above 10, `osos mem:0x08010826`) | |
+| Headphone jack | not a PMU latch: jack controller, [headphone interface](headphone-interface.md) | PMU reg `06` bit 2 is not read by the OS |
+| Power-off request | reg `04` bit 7 (`osos mem:0x0819f4d8`, `0x08103386`) | set value leads to the power-off routine (inferred role) |
+
+Registers read by the OS outside the event step: `04` (levels above), `05` (hold, charge status), `06` (FireWire), `0a`, `33`, `00` (chip ID gate), `43`, `50..55`, `56..5a`, `5b`, `5c..5f`, `60`, `61`, `10`.
+Reg `04` bit 7 is read by the power-off conditions and is not named by the diagnostics. Reg `06` bit 2 (`MIKEY_INT_P`) is read only by the diagnostics.
+
 ## Sleep, wake and standby
 
 Diag power states (protocol `736e4495`, slot 1): 0 active, 1 sleep, 2
@@ -248,16 +353,23 @@ Backlight (diag brightness path through the single-wire block) is described in [
 | Brick identification by DM/DP ratio | `bootloader DxeD1759.pe+0x49c`; `diag TestPowerBrick.pe+0xb60` | observed |
 | Standby sequence, sleep core-rail drop | `diag SystemPowerManagement.pe+0x84c..0x9d4` | observed |
 | Reg 33 bits 7:2 mA formula | `diag DxeD1759Diagnostic.pe+0x48c/+0x4f4` | observed (formula); charge-current role inferred |
+| OS event path: reading `01..03` and writing the same 3 bytes back, translation to the event word, pin re-enable | `osos mem:0x08121bc4`, `0x0819c334`, `0x0819c3ac` | observed |
+| `PM_IRQ_L` (GPIO 8.7, pin `0x47`) registered by the power task with a masking callback; the step chains read/ack, translate, pin re-enable, dispatch | `osos mem:0x0801845c`, `0x080001fe`, `0x08012a90` | observed |
+| Mask bytes `07..09` = `10 fe 2b`: set bit = disabled, enabled bits equal the latch bits the translator uses | `osos mem:0x08010874`, `0x0819c334` | inferred (consistency); no device read of an event |
+| Latch bit to OS event map, hold = `02` bit 0, USB attach = `01` bits 3/6, detach = `03` bits 2/4, accessory = `01` bit 5, FireWire = `01` bit 1 | `osos mem:0x0819c334`, `0x0819c3f0` | observed code; bit sources inferred |
 | Reg 32 PMU-GPIO command encoding | `bootloader DxeD1759.pe+0x1540` | observed; pin 7 role unknown |
 | Accessory 3.3 V (`1e = 10`, reg 10 bit 7) | `diag TestAccsw.pe+0xbac..+0xcb0` | observed |
 | Rail nibbles `0b..0f` | `diag DxeD1759Diagnostic.pe+0x5c8` | observed (layout); meaning unknown |
 | OSOS power-off: bus lock, `31 = 02`, `0a = 01`, nothing else; wake set-up left from start-up (`22 = 05`, `07..09 = 10 fe 2b`) | `osos mem:0x0819f540`, `0x08010874` | observed |
+| Chip ID register `00` reads `0x63`; rail enables `10 = 7f`, `11 = 07`; voltage codes `14 = 13`, `19 = 14`, `1a..1d = 12 12 10 12`, `1e = 10`, `1f = 14`, `20 = 1a`, `21 = 06`; `a0..bf` nonzero with `b3..b7` = `44..48` | device test (all registers but `32`, two passes) | device; bit meanings of `00`, `0b..0f`, `a0..bf` not known |
+| Registers `00..ff` (except `32`) read in two rounds: only `01..03`, the clock registers and the counter `5d:5c` differ; `5d:5c` advanced by 1839 during 1839 s of clock time | device test (510 reads in the second round) | device; counter role inferred |
+| Start-up reads differ between two boots: `02` `44`/`40`, `30` `20`/`00`, `31` `01`/`00`, `33` `12`/`10`, `34` `7c`/`54` | device test (two boots, read before the boot's own writes) | device; cause not established |
 
 ## Not resolved
 
 - Rail-field bit meanings (`0b..0f`) and whether `Test32k`'s nibble is rail 1's field or a separate control.
-- Reg `00` value (not in the code); polarity of the LDO1 revision gate.
-- Event-mask polarity of regs `07..09` (`90 / 80 / 00` in the sleep test versus `fe`-style masks at boot).
+- What reg `00` = `0x63` encodes (revision and variant bits not separated); polarity of the LDO1 revision gate (with low nibble 3 and bit 7 clear the rule above selects the GPIO path, yet reg `10` bit 2 reads set; which write set it is not established).
+- Physical sources of latch bits `01` 0, 2, 7 and `03` 6, 7 (the OS code consumes them; the pins behind them are not shown). The sleep test's masks `90 / 80 / 00` were not matched against the OS polarity.
 - Reg `32` pin 7 target; reg `35` x 120 unit; reg `33` bits 7:2 being charge current rests on the label.
 - GUIDs `12b34146`, `4993c92a`, `a31f3676`, `67f04d1a`, `3fd4147f`, `b6d3f663`, `8d59d32b` not identified; the providers `ClockAndReset`, `Gpio`, `DxeD1759` proper were read from the bootloader copies.
 - `DevicePowerManagement` per-device handlers: the 46-id table at `+0x3cc` has handler words zero in the file (relocated at load); only ids 0x3d and 0x40 have visible code.

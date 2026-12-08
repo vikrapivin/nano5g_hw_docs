@@ -15,6 +15,11 @@ This bank is separate from video input 39100000 and mixer 39200000.
 - `diag Tvout.pe+0x0f04` uses this handshake before clearing `3c` low 4 bits, clearing `00` bit 0 and polling `00` bit 1. It then stops the mixer and video banks in order, each with a maximum 10-iteration status loop (a software count, not a settling time).
 - Start path `diag Tvout.pe+0x102c` requests clock selectors 0x06, 0x44 and 0x45 through the clock protocol (plus two other protocol calls). Stop path `diag Tvout.pe+0x1008` releases only selector 0x47. The two sets differ, and a selector is not a clock-gate bit number without the OSOS table.
 
+## Device read-back
+
+With restore clock IDs 6, 44 and 45 on, the first four words of `39100000` and `39200000` read 0 and `39300000..3930000c` read `0`, `7`, `0x242430`, `6`. A separate read of `39300000` with ID 6 off (IDs 44 and 45 on)
+returned `6` (device test, not repeated; the other two banks read 0 each time). Reads with a clock off did not hang. Clock IDs 44 and 45 were already on at boot, ID 6 was off.
+
 ## Write inventory
 
 Every direct absolute-MMIO assignment to this bank in the diagnostic

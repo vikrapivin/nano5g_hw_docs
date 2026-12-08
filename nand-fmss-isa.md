@@ -12,9 +12,12 @@ The sequencer does not use the PL080 DMA controllers.
 
 The microcode is not ARM code. Everything below was recovered from the
 program bytes, from the CPU code that starts and services the sequencer, and
-from the dataflow inside the programs. There is no data sheet.
+from the dataflow inside the programs, and from device tests that run probe
+programs on the sequencer and read back registers, buffers and timing. There
+is no data sheet.
 Evidence tags: **obs** = seen in the bytes or in named CPU code (address given);
-**inf** = inferred from the instruction stream and its callers.
+**inf** = inferred from the instruction stream and its callers;
+**dev** = measured by a device test (a test program run on the sequencer).
 
 Coordinates: citations use the standard forms. `bootloader NandReadOnly.pe+0xN`
 is an offset into the N33 bootloader NandReadOnly module (flat PE); the DFU
@@ -62,7 +65,7 @@ six programs, counted from the image bytes).
 | `04` | `ld rR, [REG], mask` | `rR = MMIO[arg] & imm` (`imm = 0xffffffff` reads the whole word) | 198 |
 | `05` | `movi rR, #imm` | `rR = imm` | 33 |
 | `06` | `mov rR, rA` | `rR = rA` | 9 |
-| `07` | `wait EVT[, arg, mask]` | Block until event `R` fires (table below); event 12 also takes `arg` (expected value) and `imm` (mask) | 138 |
+| `07` | `wait EVT[, arg, mask]` | Block until event `R` fires (table below); event 12 also takes `arg` and `imm` (status-byte test) | 138 |
 | `0a` | `and` | ALU, see operand rule | 42 |
 | `0b` | `or` | ALU | 75 |
 | `0c` | `add` | ALU | 43 |
@@ -77,13 +80,85 @@ Per-program counts: READID 46, READ 547, BLREAD 120, ERASE 94, WRITE 456,
 BLWRITE 109 instructions; every program contains exactly two `end`
 instructions (normal end and fault-handler end).
 
+### Opcodes outside the six programs (dev)
+
+The sequencer decodes opcodes `0x00..0x19` and `0xff`; `0x1a..0xfe` are
+undefined. Device test: all 19 values `00..07`, `0a..0e`, `11`, `13`, `14`,
+`17`, `18`, `19` run as described here (531 of 531 test programs gave the
+predicted end state, result registers and scratch words; `18` and `19` occur in
+none of the six programs). The remaining defined values were run with three
+operand forms and in every pending state (command, address, DMA, ECC, status
+latch):
+
+| op | behaviour (dev) | side effect |
+|---|---|---|
+| `08` | no-op-like; completes in 6..7 us in every state. With `R` = 0..7 it ends, with `R` >= 8 it stalls and faults | `FMSS_C14` 0x7f -> 0xff |
+| `09` | waits for raw VIC line N (see "Interrupt-line wait"): N = 5 and 8 pass in every state, others fault after the idle timeout | none |
+| `0f` | does not end in an idle engine (fault after the idle timeout, or no end inside the host window); in pending states the result depends on the operand form (ends in the command and status states, faults in the address and ECC states); the operand words are latched in `FMSS_C40`/`FMSS_C44` | `C08`, `C40`, `C44` |
+| `10` | signal: ends at once with `CS_IRQ` = 3 (END plus bit 1) | `CS_IRQ` bit 1 |
+| `12` | pause: stops with `CS_IRQ` = 8, `FMSS_C08` = 0xa, `C40` = `op<<24 \| R<<16 \| arg`, `C44` = `imm`; resumes only when the CPU writes `FMSS_PC` = pause address + 8 and starts again (ends 2.0 ms after a delayed resume); writes of `C0C`, `C08`, `C40`, `C14`, `C10`, `C38`, `C50`, `C58` or `D60` alone never release it | `C08`, `C40`, `C44` |
+| `15` | timer wait: ends after 122.1 ms with `CS_IRQ` = 1 whatever the operands and pending state | `C14` 0x7f -> 0x00 |
+| `16` | event jump: in an idle engine it faults after the idle timeout; with a pending event it ends with `CS_IRQ` = 1 after jumping to the `FMSS_C4C` vector without raising the fault bit (15 of 15 pending-state cases); `C08` = 0xb while it stalls | none |
+| `18` | register-window load: `rR` = the word at window offset `arg` (12 bits); with `R`, `arg`, `imm` all 0 it hangs | destination register |
+| `19` | register-window store: writes the window word (parameter RAM words verified) | parameter word |
+| `ff` | no-op; an all-ones word (erased program memory) ends in 11 of 11 cases | none |
+| `1a..fe` | undefined, not trapped (229 values): the engine stalls on the instruction like an unmet `wait` and faults after the idle timeout (median 122.6 ms, range 122.3..125.2 ms; 1130 of 1130 cases with a count-1 timeout fault after 1.1..4.0 ms); no pending event releases the stall | only the fault bookkeeping (`C10`, `C4C`, `C50`, `C58`, `C5C`); no register, scratch or parameter word changes |
+
+There is no illegal-instruction trap: the fault of an undefined opcode is the
+timeout of an unmet wait, reached with the program counter held on the
+instruction, and with `FMSS_C58` bit 2 clear the program continues after the
+faulting instruction. The nine values `08 09 0f 10 12 15 16 18 19` and `ff` are
+not decoded from any program in these images; their names above describe the
+measured behaviour only.
+
+**Execution details (dev).** Shifts saturate: a count of 32 or more gives 0 for
+`shl` and `shr`, immediate or register form; `shr` is logical; `add` and `sub`
+wrap at 32 bits. `ld rR, [REG], mask` returns `value & mask`. `ldi` and `sti`
+use the word-aligned-down address (`[base+2]` reads the word at `base`;
+`[base+0x81]` stores to `base+0x80`). The offset of `wr`/`st`/`ld` is 12 bits;
+a parameter-RAM pointer ignores its high bits (`0xd00` and `0x1d00` address the
+same word). Branch targets ignore their low three bits (instructions are eight
+bytes) and reach 15 bits of byte offset without wrap; an `imm` bit 31 is
+ignored. `ld r, [0xc38]` reads the program counter of the executing
+instruction; `wr`/`st` to `0xc38` jumps. `bz`/`bnz` use only `R`; `arg` is
+ignored. There are no hazards between consecutive register-writing and
+register-reading instructions. Cost per instruction: `movi`, `mov`, `add`,
+`nop` about 29..32 ns (one cycle; a two-instruction loop measures 32.8 ns per
+instruction), `08` +7 ns, `ld`/`wr` of a parameter-RAM, FMC or ECC word 57..58
+ns, `sti` 87..95 ns, `ldi` 172..205 ns; program memory in SDRAM or SRAM costs
+the same.
+
+**Register selectors above 7 (dev).** Register fields name `r0..r7`; larger
+values are defined as follows (744 selector cases, no deviation):
+
+| field | selector | effect |
+|---|---|---|
+| destination of `movi`/`mov`/ALU | 0..7 | that register |
+| | 8 | the program counter: the result is a jump target |
+| | 10 | the result is written to all eight registers |
+| | 9, 11..255 | result discarded, no register changes |
+| source in `arg` | 0..7 | `r(n)` |
+| | 8 | byte address of the executing instruction |
+| | 10 | the destination register of the same instruction |
+| | 9, 11..255 | `r0` |
+| `bz`/`bnz` register | 0..7 | tested register; 8 and above never branch |
+| address of `ldi`/`sti`/`pld`/`pst` | 0..7 | `r(n)`; 9..255 and 10 use `r0` |
+| `jr` target register | 0..7 | `r(n)`; 9..255 use `r0`; 8 loops on itself |
+| `st` source | 8..255 | the last value carried on the register-read path, not `r0` |
+
+Selector bits above bit 7 (`0x103`, `0x808`, `0x8003`, `0xff03`) read the value
+last carried on the register-read path (after `movi r3`: `r2` = the value of
+`r3`; after `ld`, `st`, `wr` or no predecessor: 0), not the register named by
+the low bits.
+
 **ALU operand rule (inferred).** For `and/or/add/sub/shl/shr`:
 `imm != 0`: `rR = r(arg) OP imm`; `imm == 0`: `rR = rR OP r(arg)` (register
 form). The alternative model (`imm != 0`: `rR = rR OP imm`, `arg` ignored)
 was rejected by a dataflow check over all programs: under the documented rule
 no instruction reads a register that was never defined and no definition is
-dead, under the alternative both occur. This is a consistency argument, not a
-silicon measurement.
+dead, under the alternative both occur. A device test confirms the rule
+(`add` with `imm` 0 gives `r2 = r2 + r1`; 531 of 531 test programs of the
+common opcodes match).
 
 **Branch encoding (obs).** `bz`/`bnz` carry the register in `R` and the target
 byte offset in `imm`; `arg` is zero.
@@ -102,12 +177,93 @@ so every `wait` is followed by `wr [FMC_STATUS], #bit`.
 | 2 | DMA transfer done (bit 20) | `#0x100000` |
 | 3 | data transfer done (bit 3) | `#0x8` |
 | 4 | ECC engine done | `ECC_STATUS` write 1 (`FMC+0x810`) |
-| 12 | NAND status poll: after `FMCTRL1 = 0xca` the controller latches the NAND status byte into `FMC_NSTAT` (`FMC+0x04c`); the wait completes when `(FMC_NSTAT & mask) == arg`. Used with mask/arg `0x40` (status bit 6 READY after command 70h) and `0x20` (bit 5 ARRAY READY after command 78h) | status-bit acknowledgements `#0x800000`/`#0x1000000` |
+| 5 | status latch: the NAND status byte was latched by `FMCTRL1 = 0xca` (`FMC_STATUS` bit 23; `FMSS_C50` bit 5) (dev) | `#0x800000` |
+| 11 | always true: passes in every state (dev) | none |
+| 12 | NAND status poll: after `FMCTRL1 = 0xca` the controller latches the NAND status byte into `FMC_NSTAT` (`FMC+0x04c`); the wait completes when `(FMC_NSTAT & arg & mask) != 0` (dev, 18 of 18 cases; the equality `(NSTAT & mask) == arg` is excluded: arg 0x00 / mask 0x00 times out, arg 0x60 / mask 0x40 and arg 0x41 / mask 0x41 pass with NSTAT 0xe0). Used with mask/arg `0x40` (status bit 6 READY after command 70h) and `0x20` (bit 5 ARRAY READY after command 78h) | status-bit acknowledgements `#0x800000`/`#0x1000000` |
 
-Whether a timed-out `wait` really jumps to the vector in `FMSS_C4C` is
-inferred: every program's prologue writes its fault handler's byte offset
-there, and the handler ends the program with a fault code (see below).
-Nothing in the CPU code reads `FMSS_C4C` back.
+Pass rules measured on the device (dev):
+
+- With nothing pending only event 11 passes (7 us). Events 0..10 and 12..15
+  time out. A pending flag releases its own event: command (`FMSS_C50` bit 0)
+  event 0, address (bit 1) event 1, DMA (bit 2) event 2, ECC (bit 4) event 4,
+  status latch (bit 5) event 5. Event 3 (data) was released by none of the
+  tested states (no data phase was left pending).
+- Events 6..10 and 13..15 never passed in 192 cases that varied the pending
+  source (unacknowledged DMA, data and parity reads, FIFO latches, FMC
+  interrupt enable, ECC encode and decode results, chip-enable selection, CPU
+  writes to the control words, VIC soft lines, signal pending). Event numbers
+  above 15 (27, 0x8b, 0xff) never pass; only the low four bits would be
+  decoded, yet 27 does not alias to 11.
+- The pending flag stays set after the wait (sticky): the same event waited
+  twice without acknowledgement passes twice. After an acknowledgement a second
+  wait on command, address or DMA times out; ECC and status pass at once.
+- A wait that is not satisfied does not depend on the chip-enable selection.
+- Reading `FMC_STATUS` or `FMC_NSTAT` clears no flag.
+
+A timed-out `wait` raises the fault bit after a hardware timeout (next
+section). Whether the program then jumps to the vector in `FMSS_C4C` is set by
+`FMSS_C58` bit 2: with it set the program continues at the vector (dev); every
+program's prologue writes its fault handler's byte offset there and sets
+`FMSS_C58` = 4, and the handler ends the program with a fault code (see
+below). Nothing in the CPU code reads `FMSS_C4C` back.
+
+## Timeout and fault behaviour (dev)
+
+**Timeout length.** The hardware timeout of a stalled instruction (an unmet
+`wait`, an undefined opcode, `09`, `0f`, `16` in an idle engine) is set by the
+start word: bits 15:8 are the count `N`, bits 7:4 the prescaler exponent `x`,
+bit 2 enables the timeout. With `x` >= 0xb (the start words `0xffb5` and
+`0xfff5` use `0xb` and `0xf`) the fault is raised after
+`430 us + 477.2 us * (N + 1)` for `N` >= 1: `N` = 1, 2, 3, 7, 0x10, 0x20,
+0x40, 0x80, 0xfe, 0xff give 1384, 1862, 2338, 4248, 8542, 16178, 31448, 61948,
+122116 and 122594 us (consecutive slopes 476.6..478.0 us per count). `N` = 0
+faults at the first tick, 430 us. The idle timeout of the programs' start
+words is therefore 122594 us. `x` <= 0xa shortens the timeout: for `N` = 0xff
+`x` = 0xa and 9 give 61.1 and 30.6 ms, `x` = 8 15.3 ms, 5 1.9 ms, 4 958 us,
+then a factor four per step (`x` = 3 240 us, 2 60 us, 1 16 us); `x` = 0
+faults within 2 us whatever `N`. For `x` = 4..0xb the first tick (count 0)
+arrives at 2, 6, 12, 12, 12, 72, 190 and 430 us. Clearing start-word bit 2
+removes the timeout: stalled programs then never fault. The fault times quoted
+include about 4 us of polling granularity; single outliers of up to several
+milliseconds occur. The `FMSS_C14` readout holds `N` for the first tick period
+after a wait begins and 0x7f otherwise.
+
+**Fault routing (`FMSS_C58`).** `FMSS_C58` keeps bits 1, 2, 4, 6, 7 (a write
+of `0xffffffff` reads `0xd6`; `0x1` reads 0, `0x3` reads 2, `0x7` reads 6,
+`0x18` reads `0x10`). It does not scale the timeout (35 values of `C58` all
+fault at 122.4..124.4 ms with start word `0xffb5`). Bit 2 set: a timeout
+raises `CS_IRQ` bit 2 and the program continues at the `FMSS_C4C` vector;
+`FMSS_C5C` reads 1 only then. Bit 2 clear: the fault bit is raised and the
+program continues after the faulting instruction. A second fault inside the
+handler vectors again (two timeouts, 245 ms in total). The same routing applies
+to every `wait`, undefined opcodes and `tmwait`. Bit 1 has no observable
+effect. `FMSS_C5C` and `C4C` are cleared at the next start; `C4C` reads the
+byte offset of the last executed word plus 8 after a run.
+
+**Timer wait (`15`) and `FMSS_C48`.** The timer wait ends when the count has
+run down from `N` to the low byte of `FMSS_C48` (bits 31:8 are ignored). With
+`N` = 7, `C48` = 0..7 ends after 3.8 ms down to 0.4 ms in steps of 477 us and
+`C48` = 8 faults; with `N` = 1, `C48` = 0 ends after 910 us, 1 after 435 us,
+2 and above fault. The timer wait ends one timeout step before an unmet `wait`
+with the same count would fault (count 255: about 122.1 ms against 122.6 ms).
+
+**Interrupt-line wait (opcode `09`).** The instruction waits until raw VIC
+line N is pending (operand N in the instruction). Lines 5 and 8 pass in every
+state (6 us and 47..894 us; both lines read pending at baseline), line 19
+passes in the command, address, DMA and ECC states and only intermittently
+otherwise (it follows the run order), line 20 passes in 5..10 us for the DMA,
+command and status states once the FMC interrupt enable `FMC+0x044` is set,
+and lines 32 and 33 pass after about 0.76 ms when the external input behind
+that GPIO-group line is driven low. The sequencer's own line, VIC1 bit 22
+(source 54), reads pending at END in 27869 of 29019 runs but is never
+accepted: 0 of 24 gated cases, and a free wait on it faults. Every other line
+of 0..255 faults after the idle timeout; selecting a chip enable changes none
+of this.
+
+**`FMSS_C08` state codes.** 0 idle or ended; 1 and 2 running after a fault
+and in the fault handler; 3 paused by start-word bit 1; 4 stalled in `wait` or
+timer wait; 5, 8, 9 transient while running (sampling phase); 0xa paused by
+`12`; 0xb stalled in `16`.
 
 ## Registers the microcode touches (obs: access pattern; meaning inf unless noted)
 
@@ -122,30 +278,37 @@ programs do with each word.
 | `0x008` | `FMC_CMD` | NAND command byte (CLE cycle). |
 | `0x00c/0x010` | `FMC_ADDR0/1` | Address bytes. Page operations: `ADDR0 = row << 16` (column 0), `ADDR1 = row >> 16`; erase and 78h: `ADDR0 = row`. |
 | `0x014` | `FMC_DATA_SEL` | Buffer routing, codes below. |
-| `0x018` | `FMC_18` | Written 1 before a data read; meaning unknown. |
+| `0x018` | `FMC_18` | Written 1 before a data read; meaning unknown. Stores 4 bits (1, 2, 3, 0xff read 1, 2, 3, 0xf); no payload changes (dev). |
 | `0x01c` | `FMC_1C` | Which buffer (0/1) the ECC engine works on. |
-| `0x028` | `FMC_28` | Written 0 in WRITE; unknown. |
+| `0x028` | `FMC_28` | Written 0 in WRITE; meaning unknown. A 9-bit word (mask `0x1ff`); reads 0 after every operation and does not advance with `0x080` reads (dev). |
 | `0x02c` | `FMC_ANUM` | Address cycles minus 1 (4 = full page address, 2 = row only, 0 = one byte). |
-| `0x030` | `FMC_DNUM` | Transfer length minus 1 (`0x1ff` = 512-byte sector; `P_SPARELEN`/`P_PARLEN` for parity; 4 = READ ID). |
-| `0x034/0x038` | `FMC_DMA_ADDR/CTRL` | DMA bus address, set once per 2 KiB chunk (the engine advances it per sector, inf); `CTRL = 7` before DMA use, unknown. |
+| `0x030` | `FMC_DNUM` | Transfer length minus 1 (`0x1ff` = 512-byte sector; `P_SPARELEN`/`P_PARLEN` for parity; 4 = READ ID). 13 bits stored (mask `0x1fff`); the dedicated DMA ignores it and moves 512 bytes (`DNUM` 0, 0xf, 0xff, 0x1ff, 0x200, 0x3ff, 0x7ff, 0x1fff: 22 of 22) (dev). |
+| `0x034/0x038` | `FMC_DMA_ADDR/CTRL` | DMA bus address, set once per 2 KiB chunk (the engine advances it per sector, inf); `CTRL = 7` before DMA use. `CTRL` stores bits 12:0; a DMA completes only with bits 12:6 and 5:4 clear (see [the controller page](nand-fmss.md)) (dev). |
 | `0x040` | `FMC_40` | FIFO command: `0x52` latch READ ID bytes; `0xc2` latch corrected meta (poll bit 1 clear); `0xc1` load `FMC_60..68` into the encoder (poll bit 0 clear). |
 | `0x048` | `FMC_STATUS` | Event flags, write-1-to-clear: bit 1 cmd, 2 addr, 3 data, 20 DMA, 23/24 NAND status; `0x0ff00ffe` clears all. |
 | `0x04c` | `FMC_NSTAT` | NAND status byte latched by `FMCTRL1 = 0xca`. |
-| `0x058` | `FMC_58` | Destination of NAND data: 1 data buffer, `0x10`/`0x20` parity buffer 0/1. |
-| `0x05c` | `FMC_5C` | `0x200` before the last DMA of a page; unknown. |
+| `0x058` | `FMC_58` | Destination of NAND data: 1 data buffer, `0x10`/`0x20` parity buffer 0/1. Not a separate register: bits 7:0 of `FMC_DATA_SEL` (`0x014`) (dev). |
+| `0x05c` | `FMC_5C` | `0x200` before the last DMA of a page. Not a separate register: bits 15:8 of `FMC_DATA_SEL`, read as `0x014 & 0xff00` (dev). |
 | `0x060..0x068` | `FMC_60/64/68` | 12-byte FIFO: READ ID bytes (after `FMC_40 = 0x52`), corrected meta (after `0xc2`), meta to encode (before `0xc1`). |
-| `0x804` | `ECC_CTRL` | Start: 1/5 = BCH8/BCH16 decode, 2/6 = encode; `| 0xa00` when sector 0 also covers the ten meta bytes. |
+| `0x804` | `ECC_CTRL` | Start: 1/5 = BCH8/BCH16 decode, 2/6 = encode; `\| 0xa00` when sector 0 also covers the ten meta bytes. |
 | `0x808` | `ECC_808` | `0x80` in the boot-page programs; unknown. |
 | `0x80c` | `ECC_RESULT` | Bit 0 uncorrectable; bits `[20:16]` corrected-bit count. |
 | `0x810` | `ECC_STATUS` | Write-1-to-clear: `0x1ff` before a run, 1 acknowledges done; bit 6 = sector was all `0xff` (erased). |
-| `0xc0c` | `CS_IRQ` | Write-1-to-clear interrupt flags: bit 0 END, bit 2 fault, bit 3 pause. The prologue writes `0xff`. |
-| `0xc10` | `FMSS_C10` | Prologue writes 1 (enable, inf). |
+| `0xc0c` | `CS_IRQ` | Write-1-to-clear interrupt flags: bit 0 END, bit 1 signal (opcode `10`), bit 2 fault, bit 3 pause (value 8, END not set), bit 4 FMC interrupt (see `FMC+0x044`). The prologue writes `0xff`. |
+| `0xc00` | `FMSS_CTRL` | Start word; bit 0 starts and clears itself (reads `0xffb4` after a run). See the start word below (dev). |
+| `0xc08` | `FMSS_C08` | Engine state; codes under the timeout section (dev). |
+| `0xc10` | `FMSS_C10` | Prologue writes 1. Not an execution or timeout enable: programs run, wait and fault with it 0 (dev). It reads 1 after any start; function unknown. |
+| `0xc14` | `FMSS_C14` | Timeout counter readout: `N` during the first tick of a wait, 0x7f otherwise; writes have no effect (dev). |
+| `0xc38` | `FMSS_PC` | Byte offset of the executing instruction; a CPU write while paused sets the resume point (dev). |
+| `0xc40`, `0xc44` | `FMSS_C40/C44` | Latch of the operand words of the last stalled or paused instruction: `C40 = op<<24 \| R<<16 \| arg`, `C44 = imm` (dev). |
+| `0xc48` | `FMSS_C48` | Target count of the timer wait (opcode `15`); only the low byte is used (dev). |
 | `0xc30` | `SEQ_RESULT` | `r6` after END. |
-| `0xc3c` | `FMSS_C3C` | Read by the fault handler (fault information, unused afterwards). |
+| `0xc3c` | `FMSS_C3C` | Read by the fault handler (fault information, unused afterwards). A write of ones reads 0 after END (dev). |
 | `0xc4c` | `FMSS_C4C` | Fault vector: every prologue writes the byte offset of its fault handler. |
-| `0xc50` | `FMSS_C50` | Acknowledged (written) by the fault handler. |
-| `0xc58` | `FMSS_C58` | Prologue writes 4 (event-timeout scale, inf). |
-| `0xd00..0xd7c` | parameter RAM | Per-program parameter and scratch words (per-listing headers): `P_IDBUF d08`, `P_ROWS d0c`, `P_CEMASKS d10`, `P_ECCBUF d14`, `P_COUNT d18`, `P_META d1c`, `P_DMALIST d20`, ECC words `d2c..d38`, timing words. Pointer parameters are advanced in place (load, add 4, store), so the CPU rewrites them for every run. Several words are reused under different names by different programs. |
+| `0xc50` | `FMSS_C50` | Event-pending flags on a constant `0x00ff1800`: bit 0 command (`0xff1801`), bit 1 address (`0xff1802`), bit 2 DMA (`0xff1804`), bit 4 ECC (`0xff1810`), bit 5 status latch (`0xff1820`), bit 3 after faulted status-latch waits (`0xff1809`). A fault does not change it; the fault handler's write of 1 clears nothing (a pending command stays set) (dev). |
+| `0xc58` | `FMSS_C58` | Prologue writes 4. Fault routing, not a timeout scale: bit 2 set sends a timeout to the `FMSS_C4C` vector (`FMSS_C5C` = 1), clear continues after the faulting instruction; implemented bits 1, 2, 4, 6, 7 (readback mask `0xd6`) (dev). |
+| `0xc5c` | `FMSS_C5C` | 1 exactly when the fault vector was taken; cleared at the next start (dev). |
+| `0xd00..0xd7c` | parameter RAM | 32 words: `0xd80..0xdfc` read 0 and are not kept by a write from the CPU or the sequencer (dev). Per-program parameter and scratch words (per-listing headers): `P_IDBUF d08`, `P_ROWS d0c`, `P_CEMASKS d10`, `P_ECCBUF d14`, `P_COUNT d18`, `P_META d1c`, `P_DMALIST d20`, ECC words `d2c..d38`, timing words. Pointer parameters are advanced in place (load, add 4, store), so the CPU rewrites them for every run. Several words are reused under different names by different programs. |
 
 The CPU-side code never reads `0xc10/0xc38/0xc3c/0xc4c/0xc50/0xc58` in the
 restore OS (obs: no cross-references to those words in `disk`); the
@@ -199,14 +362,14 @@ fault handler (obs: all six programs):
 
 ```
 wr [CS_IRQ], #0xff          ; clear all sequencer IRQ flags
-wr [FMSS_C10], #0x1         ; enable (inf)
-wr [FMSS_C58], #0x4         ; event-timeout scale (inf)
+wr [FMSS_C10], #0x1         ; reads 1 after any start; not an enable (dev)
+wr [FMSS_C58], #0x4         ; fault routing: bit 2 = take the C4C vector (dev)
 wr [FMSS_C4C], #fault       ; byte offset of this program's fault handler
 wr [FMCTRL1], #0x033338e0   ; start-up init value, meaning unknown
 wr [FMC_STATUS], #0x0ff00ffe ; acknowledge every pending FMC event
 ```
 
-The fault handler reads `FMSS_C3C`, acknowledges `FMSS_C50`, records the
+The fault handler reads `FMSS_C3C`, writes 1 to `FMSS_C50` (which clears nothing, dev), records the
 selected chip-enable mask and bit 27 (`0x08000000`) in `r6`, and ends.
 READ reports in `r6`: bit 30 uncorrectable-sector summary, bit 29
 erased-sector summary, low 16 bits a corrected-count mask; per-sector result
@@ -314,13 +477,26 @@ factory or engineering bootloader build that was not shipped.
    bit 6 only. The bootloader polls `CS_IRQ` and never touches the VIC; the
    restore OS binds VIC source 54 (`0x36`) to `fmss_isr` (`disk mem:0x0803b2ac`,
    pointer at `disk mem:0x08055060`) in _m2fmssInit (`disk mem:0x08054cc8`) and sleeps on
-   an event in its wait routine. Bit 6 is therefore read as the "raise the VIC
-   interrupt at END/fault" enable (inf: nothing reads it back). The other
-   start-word bits are copied verbatim; their meaning is unknown.
+   an event in its wait routine. Device tests on the start word (420 start-word
+   variants over six program bodies) found: bit 0 starts (self-clearing); bit 2
+   is the timeout enable (with it clear every stalled body hangs without a
+   fault); bits 15:8 are the timeout count and bits 7:4 the prescaler exponent
+   (timeout section above); bits 1, 3, 16 and 19 set hold the engine at program
+   counter 0 until the start word is rewritten without them; bits 6, 17, 18 and 20..31 have no
+   visible effect. Bit 6 changes neither the polled outcome nor the timing
+   (`0xfff5`, `0xffd5` and `0xffb5` all fault at 122.4..122.6 ms and end at the
+   same time), and the raw VIC1 line 22 (source 54) reads pending at the end of
+   every run with both words, so bit 6 does not gate that raw line; whether it
+   enables the interrupt in the VIC path is not shown. A separate device test of
+   CPU-driven program and erase sequences found the chips ignoring them with `0xffb5`
+   and accepting them with `0xfff5`, an effect on the write path that the polled
+   sequencer tests do not show.
 5. Wait: _waitForCSInterrupt `bootloader NandReadOnly.pe+0x51b4` polls
    `CS_IRQ & 0xd`: bit 0 END, bit 2 fault (the handler hook runs and the
    sequencer is reset), bit 3 pause, handled by _m2HandlePauseIrq (`bootloader NandReadOnly.pe+0x4b04`):
-   `FMSS_PC (0xc38) += 8; CS_IRQ = 8; FMSS_CTRL |= 1`. The timeout argument is
+   `FMSS_PC (0xc38) += 8; CS_IRQ = 8; FMSS_CTRL |= 1` (dev: the program
+   resumes after the pause instruction; a start without the PC advance, or a
+   `CS_IRQ` acknowledge alone, leaves it paused). The timeout argument is
    in milliseconds (multiplied by 1000 against the microsecond timer); callers
    pass 2000. On timeout `_resetFMSS` runs and the call fails.
    `disk mem:0x0803cce8` waits on the RTXC event signalled by `fmss_isr`.
@@ -329,12 +505,13 @@ factory or engineering bootloader build that was not shipped.
 
 ## Known unknowns
 
-- Meaning of `FMSS_C10`, `FMSS_C58`, `FMSS_C3C`, `FMSS_C50` and of the
-  start-word bits other than bit 6.
+- Meaning of `FMSS_C10` and `FMSS_C3C`; the effect of start-word bit 6 on the
+  interrupt path (no polled test shows one); the bits of `FMSS_C58` other than
+  bit 2.
 - `FMCTRL1` codes `0x20/0x10020/0x20020/0x30020/0x100e0` and `0x033338e0`;
-  the values written to `FMC_18`, `FMC_28`, `FMC_5C`, `ECC_808`, `FMC_DMA_CTRL`.
-- Whether a `wait` timeout really vectors through `FMSS_C4C`, and what the
-  timeout unit set by `FMSS_C58` is.
+  the purpose of the values written to `FMC_18`, `FMC_28`, `ECC_808`.
+- The cause of the timeout's 430 us first tick and the exact prescaler step
+  from `x` = 4 down to 1.
 - Whether the sequencer executes these byte-identical programs unchanged on
   the 8 KiB-page / BCH8 population (sixteen sectors = four chunks fit the loop
   structure; not run on the device for this reference).
@@ -346,7 +523,20 @@ factory or engineering bootloader build that was not shipped.
 | Eight-byte encoding, 17 opcodes, counts | Image bytes at the offsets above | Observed; semantics are a model |
 | ALU operand rule | Dataflow check over all programs (no undefined reads / dead definitions under the documented rule) | Inferred |
 | WAIT event numbers | `FMC_STATUS` bits acknowledged after each wait in every listing | Inferred from pairing |
-| Start words `0xffb5` / `0xfff5`, bit 6 = IRQ enable | `bootloader NandReadOnly.pe+0x5174`, `disk mem:0x080432a8`, IRQ 54 binding `disk mem:0x08054cc8` | Literals observed; bit meaning inferred |
+| Start words `0xffb5` / `0xfff5` | `bootloader NandReadOnly.pe+0x5174`, `disk mem:0x080432a8`, IRQ 54 binding `disk mem:0x08054cc8` | Literals observed |
+| Start-word bit 6 has no effect on polled outcome or timing; raw VIC1 line 22 reads pending at END for both words | device test: `0xfff5`, `0xffd5`, `0xffb5` fault at 122412..122636 us; `0xffb5` with bit 6 flipped ends in 6..13 us or faults at 122456..122690 us | Device; an interrupt-path role of bit 6 is not shown |
+| Start-word decode: bit 0 start, bit 2 timeout enable, bits 15:8 count, bits 7:4 prescaler, bits 1/3/16/19 hold, others none | device test: 420 start-word variants x six bodies, hold and release cases | Device |
+| Timeout = 430 us + 477.2 us x (N+1), N >= 1; idle 122594 us; prescaler saturates at x >= 0xb | device test: N = 1..255 (1384..122594 us), x = 0..0xf sweeps | Device |
+| `FMSS_C58` is fault routing: bit 2 selects the `C4C` vector, readback mask `0xd6`; it does not scale the timeout | device test: 35 values fault at 122.4..124.4 ms; vector taken iff bit 2 set (`C5C` = 1); mask over 68 writes | Device; replaces the earlier timeout-scale reading |
+| A timed-out wait vectors through `FMSS_C4C` when `C58` bit 2 is set; a second fault in the handler vectors again | device test: wait 0..15, illegal opcodes, timer wait with count 0; nested fault 245 ms | Device; replaces the earlier inference |
+| `FMSS_C10` is not an enable | device test: programs run, wait and fault with `C10` = 0; fault 122374 / 122584 / 122354 us for `C10` = 0 / 1 / 0xff | Device |
+| `FMSS_C50` = pending-event flags, not an acknowledgement register | device test: values `0xff1801/02/04/10/20/09`; fault leaves it unchanged; handler write of 1 clears nothing | Device; replaces the earlier acknowledgement reading |
+| Opcodes `00..19` and `ff` exist; `1a..fe` stall and fault, no trap | device test: 531 of 531 common-opcode programs; 717 + 1422 + 1130 cases of the other values | Device; names of `08 09 0f 10 12 15 16 18 19` describe behaviour |
+| Side effects: `08` and `15` change `C14`, `10` sets `CS_IRQ` bit 1, `12` latches `C40/C44` and pauses, `18`/`19` access window words | device test: `C14` 0x7f -> 0xff / 0x00; `CS_IRQ` 3 / 8; `C08` 0xa | Device |
+| Wait rule: only event 11 passes idle; a pending flag releases its event 0, 1, 2, 4, 5; event 12 passes iff `(NSTAT & arg & mask) != 0`; events 6..10 and 13..15 never passed | device test: 160 + 192 + 18 cases | Device; the `==` rule is excluded |
+| Register selector semantics 8, 10 and 9/11..255 for destination, source, branch, address, jump and store fields | device test: 744 selector cases, 0 deviations | Device |
+| Parameter RAM is 32 words (`d00..d7c`) | device test: `d80..dfc` read 0 and are not kept | Device |
+| Widths: `FMC_18` 4 bits, `FMC_28` 9 bits, `FMC_DNUM` 13 bits (ignored by the DMA), `FMC_DMA_CTRL` bits 12:0; `0x058`/`0x05c` are halves of `FMC_DATA_SEL` | device test: write/readback sweeps, DMA length 22 of 22, data-select alias 19 of 19 | Device |
 | Register file at `0xc18..0xc34`, result in `0xc30` | `disk mem:0x08055586..0x08055590`, `0x08055ad6..0x08055ae0`, `0x0803a7c0`, `0x0803b12a`, `0x080549a2` | Observed CPU accesses |
 | Pause handling `FMSS_PC += 8` | `bootloader NandReadOnly.pe+0x4b04` | Observed in the bootloader only |
 | No RESET program on the 5G | CPU reset in `bootloader NandReadOnly.pe+0x5f28`; prologue search over all decrypted images | Bounded negative search |

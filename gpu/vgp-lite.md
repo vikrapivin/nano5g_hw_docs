@@ -55,22 +55,15 @@ Let `N` be the instruction count and `T = 0x50 + 8*N`.
 
 The first four bytes specify a byte-lane permutation: the loader locates `V`,
 `G`, `P`, and space, then applies that same rearrangement to every four-byte
-group. All 24 permutations reproduce the same instruction and slot payloads in
-emulation. The original rewrites the caller's buffer for nonnative order; the
-replacement reads through a lane map and preserves it.
+group. All 24 permutations reproduce the same instruction and slot payloads under controlled execution. The original rewrites the caller's buffer for nonnative order.
 
 The loader's switches classify records by their first byte and build bindings
-and constants. Their complete semantics have **not** been implemented in the
-replacement. Its record API returns normalized raw words; it does not silently
-pretend that a program's bindings have been resolved. Header acceptance also
-does not establish that its instruction words are executable.
+and constants. Their complete semantics are not decoded. Header acceptance does not establish that its instruction words are executable.
 
 The original does not adequately validate the supplied byte length before its
 reads. It also accepts `N=0`, after which its upload path constructs
-`0xffffffff` as the instruction header. The replacement rejects zero, truncated
-containers, non-word lengths and overflowing record counts before exposing a
-view. These are deliberate stricter checks, not claims of identical malformed
-input behavior.
+`0xffffffff` as the instruction header. Behavior for truncated containers, non-word lengths and overflowing record
+counts was not measured.
 
 ## Upload packets
 
@@ -91,13 +84,13 @@ alternative branch uploads selected built-in programs and sets that word to one.
 Built-in instruction descriptors at `osos mem:0x0843ec94` are triples of CPU
 pointer, first instruction and count. The bounded inventory of indices 0..74
 contains 54 nonempty entries, all with instruction ranges within 0..255.
-Their payloads remain firmware inputs, not replacement source. The selector
+Their payloads remain firmware inputs. The selector
 uses 100 as a skip sentinel; that fact does not establish that the descriptor
 table has 100 entries. A separate slot-word table is at `0x0843eb54`.
 
 The constant encoder bounds its start/end indices to 12 bits so they cannot
 overlap the packet opcode. That is an encoding check, **not a measured memory
-capacity**. Known fixed-function calls use vectors `0x10..0x11`, `0x53..0x54`
+capacity**. Device tests read constants 0 to 127 (`c127` read back; an upload to index 130 landed on `c2`; a constant that was never uploaded reads zero) and ran one-instruction programs placed at slots 0, 100, 200, 253, 254 and 255, so 128 constant vectors and 256 instruction slots are usable ([instruction set](vgp-lite-isa.md#33-program-slots-range-word-and-constant-base)). Known fixed-function calls use vectors `0x10..0x11`, `0x53..0x54`
 and `0x66`. Larger test indices establish software encoding equivalence only.
 
 ## FIFO A and bounded streaming
@@ -120,12 +113,8 @@ The reservation helper `0x081eedfc` computes:
 `available = min(0x174, 4*(0x7b - ((status_12c >> 16) & 0xff)) - reserved_B)`
 
 It reserves up to 93 words, refills exhausted credit, and coordinates with
-FIFO-B reservations, locks and clock services. The replacement requires
-exclusive ownership of both submission paths and an already selected hardware
-context. It polls with a total read budget, applies barriers around each burst,
-and reports how many words were issued on timeout. A timeout can leave a partial
-packet; only its remaining suffix may be resumed under the same ownership.
-Reset/recovery is required before unrelated submissions if continuity is lost.
+FIFO-B reservations, locks and clock services. The routine assumes exclusive ownership of both submission paths and an
+already selected hardware context.
 
 No FIFO-B terminator is appended to a VGP upload. This path neither submits a
 complete scene nor waits for geometry/render completion. Its success means
@@ -133,24 +122,20 @@ only that the requested words were written.
 
 ## Validation and remaining work
 
-Native C, linked ARM and linked Thumb implementations are tested against the
-original firmware instructions. Tests cover lane permutations, instruction and
-slot payloads, built-in instruction ranges, constants, client-handle mapping,
-FIFO burst boundaries, temporary fullness, stable reservations, malformed
-containers, short output buffers, timeout progress and suffix resumption.
-Each of the three builds passes ten test methods and matches 187 packet/transport
-traces containing 18,838 words. Original MBX regression tests also pass.
-
-The parser oracle replaces TLS lookup, allocation/free and error reporting.
-Packet tests intercept the stream sink to record emitted words. Transport
-tests execute the original reservation arithmetic and fixed-destination copy;
-locks, clock service and scheduler yield are stubbed, and FIFO occupancy is
-scripted. None simulates VGP instructions or rendering. A real-device result
-is still required before treating this as working graphics acceleration.
+The original container loader and packet builders were executed with controlled
+inputs: lane permutations, instruction and slot payloads, built-in instruction
+ranges, constants, client-handle mapping and FIFO burst boundaries. TLS lookup,
+allocation/free and error reporting are stubbed for the loader, and the stream
+sink records the emitted words for the packet builders. For the transport, the
+original reservation arithmetic and fixed-destination copy run with locks, clock
+service and scheduler yield stubbed and FIFO occupancy scripted. None of this
+simulates VGP instructions or rendering. Device results for 23
+test programs and several frames are in the [instruction set](vgp-lite-isa.md#device-results) and [MBX Lite](mbx.md); the container
+loader and these packet builders have not run on a device.
 
 [Target memory and submission](submission-driver.md) now covers allocation
 layouts, new contexts, selected vertex fields, FIFO-C delimiters, render plans,
-fences and recovery. Still unresolved are instruction semantics and independent
+fences and recovery. Still unresolved are the cause of the multi-quad frame stall and of the colour of long instruction chains, independent
 program generation, full metadata/state binding, complete vertex dispatch,
 platform memory/cache integration and offscreen pixel verification.
 
@@ -159,8 +144,9 @@ platform memory/cache integration and offscreen pixel verification.
 | Claim | Evidence | Type | Search boundary | Remaining unknowns |
 |---|---|---|---|---|
 | Program-string dispatch reaches compiled-binary loader | `osos mem:0x082cc328`, `0x08333418`, `0x08535164`, `0x08335ffc` | observed | One vtable and implementation | Other backends |
-| Header, lane normalization, instruction and record framing | `osos mem:0x08335ffc` | observed, emulated | Listed header checks; selected record paths; 24 byte orders | Full record semantics, ISA |
-| Programmable upload is instructions followed by 16 slot words | `osos mem:0x081eab44` | observed, emulated | Programmable branch | Device execution |
-| Instruction/constant packet encodings | `osos mem:0x082d5fe4`, `0x081f744c` | observed, emulated | 54 nonempty builtin descriptors; listed constant tests | Constant memory capacity |
-| VGP writes use FIFO A | `osos mem:0x0825280a`, `0x0824e884`, `0x08228222`, `0x081ed870` | observed, emulated | Handle mapping and transport path | Physical bus behavior |
-| FIFO reservation shares occupancy with B | `osos mem:0x081eedfc`, `0x08299b10` | observed; selected cases emulated | Exclusive caller, scripted occupancy | Concurrent OS scheduling, recovery |
+| Header, lane normalization, instruction and record framing | `osos mem:0x08335ffc` | observed, executed | Listed header checks; selected record paths; 24 byte orders | Full record semantics, ISA |
+| Programmable upload is instructions followed by 16 slot words | `osos mem:0x081eab44` | observed, executed | Programmable branch | Device execution |
+| Instruction/constant packet encodings | `osos mem:0x082d5fe4`, `0x081f744c` | observed, executed | 54 nonempty builtin descriptors; listed constant tests | Loader path on a device |
+| 128 constant vectors and 256 instruction slots are usable; a never-uploaded constant reads zero | constants 0..127 read back, upload to 130 landed on 2, programs at slots 0..255 drew | device test | the indices and slots listed | Most instructions in one stage (127- and 252-instruction programs ran but did not give the expected colour) |
+| VGP writes use FIFO A | `osos mem:0x0825280a`, `0x0824e884`, `0x08228222`, `0x081ed870` | observed, executed | Handle mapping and transport path | Physical bus behavior |
+| FIFO reservation shares occupancy with B | `osos mem:0x081eedfc`, `0x08299b10` | observed; selected cases executed | Exclusive caller, scripted occupancy | Concurrent OS scheduling, recovery |

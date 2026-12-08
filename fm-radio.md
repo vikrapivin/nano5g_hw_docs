@@ -135,3 +135,4 @@ internals are not decoded beyond the protocol calls.
 | `80`/`81` are antenna-switch controls; antenna 0 `80 02`,`81 02`, antenna 1 `80 02`,`81 00` | `diag DxeSi47xx.pe+0x434,+0x44c,+0x7a4` | observed |
 | Diagnostics init: `01 40 b0 00 00 00` or stream form, 1404 = 0x14, property set | `diag DxeSi47xx.pe+0x464,+0x60c` | observed |
 | Initialization variants in OSOS | commands above | meaning unknown |
+| `0x63` on bus 0 does not answer in the unit's resting state: a raw one-byte read and both bus scans (read, address-only write) are NACKed | device test | device; the tuner's power and reset state at that time is not known (its reset pad was not driven) |

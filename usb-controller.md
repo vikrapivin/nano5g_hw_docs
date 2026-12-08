@@ -172,9 +172,9 @@ Original SETUP arming literals differ:
 
 | Image/path | DOEPTSIZ0 | DOEPCTL0 command |
 | --- | --- | --- |
-| ROM | `0x20080040` | `EPENA | CNAK` |
-| WTF HAL | `0x20080006` | `EPENA | SNAK` |
-| Disk/OSOS | `0x60080040` | `EPENA | SNAK` |
+| ROM | `0x20080040` | `EPENA \| CNAK` |
+| WTF HAL | `0x20080006` | `EPENA \| SNAK` |
+| Disk/OSOS | `0x60080040` | `EPENA \| SNAK` |
 
 WTF's size-field literal is 6 bytes although a SETUP packet is 8 bytes.
 Disk/OSOS records SETUP bytes as `64 - remaining` and rearms the SETUP buffer in the ISR.
@@ -250,7 +250,9 @@ extra 8-byte thunk in the WTF build. `diag UsbHAL.pe` equals `wtf UsbHAL.pe` apa
 
 ## Device-observed configuration and suspend
 
-Device run (one unit): GHWCFG1..4 = `00000264 228f60d0 082000e8 1bf08030`.
+Device run (one unit): GHWCFG1..4 = `00000264 228f60d0 082000e8 1bf08030`. Other words read on that unit with the
+cable attached and the core idle (device test): GSNPSID (`040`) `0x4f54266a`, GGPIO (`038`) `0x00210000` (bits 21 and 16 set),
+`054` 0, PCGCCTL (`e00`) 0.
 DSTS bit 0 is the suspend-state
 input; SOF is GINTSTS bit 3. A stale suspend interrupt with active
 DSTS must not leave the PMU input off. Resume shows as a new SOF as well as wakeup.
@@ -258,7 +260,7 @@ USB input budget transitions are in [pmu.md](pmu.md).
 
 ## Unknown
 
-`GGPIO` integration bits, PCGCCTL behavior, FIFO reset-value caps, and the
+`GGPIO` integration bits (it reads `0x00210000` at idle; bit meanings unknown), PCGCCTL behavior, FIFO reset-value caps, and the
 stage-specific setup-size literals (kept as observed). Host, isochronous, OTG
 and error-recovery modes are not decoded, nor are reserved words.
 
@@ -276,6 +278,7 @@ register facts above apply to it unchanged.
 | Core/endpoint layout and W1C events | Original USB sources, core, disk capture | observed |
 | Disk initialization constants | `disk mem:0x08048ba4` | observed (decompiled) |
 | Configuration words | Device run | device (one unit) |
+| GSNPSID `0x4f54266a`, GGPIO `0x00210000`, `054` 0, PCGCCTL 0 at idle with the cable attached | device test (read-only sweep) | device (one unit) |
 | Diag `UsbHAL.pe` code equals `wtf UsbHAL.pe` | 70-byte diff, header and build path only | observed |
 | Diag DFU descriptors 05ac:1246, DFU class fe/01/02, bMaxPower 0xfa | `diag DiagDFU.pe+0x40c` | observed |
 | Diag device-controller layer: vtable slots only, no MMIO | `diag UsbDeviceController.pe` | observed |

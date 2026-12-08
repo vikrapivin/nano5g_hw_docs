@@ -74,7 +74,7 @@ an ES 2.0 programmable-fragment pipeline.
 The program-string dispatch has now been followed through its vtable to a
 compiled-binary loader accepting format `0x8c0b`; see
 [VGPLite program loading](vgp-lite.md). This does not establish a compiler for
-text vertex programs or complete metadata-binding support in the replacement.
+text vertex programs or complete metadata-binding support.
 
 ## Candidate extension strings
 
@@ -90,16 +90,17 @@ advertised for a particular initialized context or which paths work. The
 `EGL_IMG_power_management` string at `osos mem:0x0800f768` likewise requires
 runtime/call-path verification before making an EGL capability claim.
 
-## What a replacement GLES layer still needs
+## State codes confirmed on the unit
 
-A register transport is below the API boundary. A usable GLES implementation
-needs context ownership and errors; state tracking; fixed-point and floating
-conversion; vertex arrays; transforms, lighting and clipping; texture upload,
-layout and sampling state; geometry/parameter records; render surfaces; flush,
-finish and synchronization; and presentation. The available extension resolver
-is a useful entry map for tracing these paths, not a substitute implementation.
-A first independent offscreen clear and triangle will test the lower layers
-before adding a broad API surface.
+Device tests of the state words the GL layer builds ([drawing state](mbx.md#13b-drawing-state-on-the-device)) are consistent with the depth-function field
+(state word 0 bits 11:9) and the alpha-function field (state word 1 bits 31:29) numbering the comparisons in the GL order: NEVER, LESS, EQUAL, LEQUAL,
+GREATER, NOTEQUAL, GEQUAL, ALWAYS (alpha function 3 with reference 0 rejects alpha 0.8; depth function 5 rejected a fragment, 6 and 3 passed; the alpha function field
+with reference `0x80` passed and rejected alphas `0x40` and `0xc0` exactly as NEVER, LESS, EQUAL, LEQUAL, GREATER, NOTEQUAL, GEQUAL, ALWAYS predict). Blending
+with source factor field 1 and destination field 0 reproduces the source colour, source field 0 draws nothing, source field 5 multiplied every lane by
+about 1 minus the source alpha. The primitive headers map to GL as header 4 = triangle strip, 5 = triangle fan, 7 = triangle list (a leftover vertex is not drawn), 6 = line strip with the width word (half width),
+`e` = points with the size word (half extent), each point independent. The viewport block maps clip space to pixels without a half-pixel bias, and the hardware divides by w. Texture formats
+0, 1, 2, 6 (ARGB1555, RGB565, ARGB4444, ARGB8888), 4 and 5 sample as described in [textures](mbx.md#13a-textures); GL_REPEAT corresponds to wrap code 0 and
+GL_CLAMP_TO_EDGE-style clamping to code 2 in each wrap field.
 
 ## Finding ledger
 
@@ -110,3 +111,4 @@ before adding a broad API surface.
 | Thirty extension names resolve to listed entries | `osos mem:0x082bab98`, names/literals `0x082bad84..0x082bb0c0` | observed | First resolver only | Callee ABIs and behavior; fallback resolver |
 | Additional GL/EGL candidate strings exist | `osos mem:0x0853c519..0x0853c730`, `0x0800f768` | observed | Bounded string regions | Runtime inclusion and supported paths |
 | Standard public ABI is not established for the internal wrapper | `osos mem:0x0801894c` explicit context and private selector | inferred | This wrapper | Application-facing dispatch |
+| Depth and alpha function fields are consistent with the GL comparison order (alpha function checked for all eight codes); strip, fan and list headers are 4, 5, 7; line header 6 draws connected segments | single-bit state frames, an alpha-function sweep, six-vertex and 3 / 4-vertex frames on the unit | device test | one vertex set; depth against an absent buffer; alpha never equal to the reference | blend factor and logic-op codes against a destination |

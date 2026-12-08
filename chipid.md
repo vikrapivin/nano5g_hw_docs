@@ -39,7 +39,11 @@ Interface slots (table `+0x4a4`, code `+0x240..0x3b2`): +0 valid = `+0x00` bit 0
 The diag command `m2chipid` (GUID `ddee1ef2-dc49-4799-90e6-4b0c8bd36810`) prints `CID_VALID`, `CHIPIDL_VER`, `CHIPIDL_CAL`, `CHIPIDH`,
 `DIEIDL`, `DIEIDH`, `ECID_VERSION` (`diag TestM2ChipID.pe+0xb10..0xb8e`, strings `+0xb94..0xc04`).
 
-Device run: CHIPID word `08` = `0x8730000b` (device run). `0x87300005` is rejected by the WTF boot-mode check. `0x8730000b` is one observed unit, not a universal reset
+Device run: CHIPID word `08` = `0x8730000b` (device run). All words read on that unit with clock gate `0x23` open (device test):
+`+0x00` `0x00000001`, `+0x04` `0x19000011`, `+0x08` `0x8730000b`, `+0x14` `0x00000004`; `+0x0c` and `+0x10` (die ID) read nonzero and
+differ per chip, so they are not listed. With the fields above: valid bit set; `+0x04` has bits 31:28 = 1, bits 26:24 = 1 and bit 4 set
+(variant 3), giving VER `0x19000011` and CAL 0; `+0x08` has bits 12:11 = 0 (maps to 0), bits 10:4 = 0, bits 3:2 = 2 (maps to 1),
+bit 1 = 1 and bit 0 = 1 (the disk image's USB reference-clock select). `0x87300005` is rejected by the WTF boot-mode check. `0x8730000b` is one observed unit, not a universal reset
 value. OSOS's board word and the chip identity are separate structures.
 
 ## Unknown
@@ -55,3 +59,4 @@ routine only reads chip fields; no write path is known.
 | Gate and descriptor cache | same function | observed; offsets are software memory, not registers |
 | PHY consumer | [usb-phy.md](usb-phy.md) | observed; only bit 0 consumer known |
 | Register fields, provider slots, die ID at `+0x0c/+0x10` | `bootloader ChipId.pe+0x240..0x3b2`; `diag TestM2ChipID.pe+0xb10..0xb8e` | observed |
+| One unit reads `+0x00` 1, `+0x04` `0x19000011`, `+0x08` `0x8730000b`, `+0x14` 4, with nonzero die-ID words | device test (six words read, gate `0x23` open) | device |

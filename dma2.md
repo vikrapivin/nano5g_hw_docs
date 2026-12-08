@@ -151,7 +151,16 @@ roles; only the channel control word differs from PL080.
 
 Unknown: bit-16 meaning, control bits 1…4, the `+40` status words, `+50`,
 `+174`, `+178`, list edge cases, reset values, outstanding bus-request drain,
-transfer alignment, maximum list capacity, bandwidth.
+transfer alignment, maximum list capacity. Bandwidth and the count unit are measured below.
+
+### Measured copies (device test)
+
+With the clock gate open and `+30` bit 0 set, a transfer of count 16 (control bits above the count zero, no list)
+changed exactly 16 bytes of the destination: the count unit is one byte. A copy of 16,384 bytes (count 16,384)
+repeated four times (65,536 bytes) took 162 us to SDRAM (404.5 MB/s) and 238 us to SRAM at `0x22040000` (275.4 MB/s); the
+destinations matched the sources in all words, and completion was the busy bit in `+1c` clearing. The CPU copy of the same
+size takes 173.4 MB/s (uncached) and 307.7 MB/s (cached view), and the PL080 controllers reach at most about 65 MB/s
+([DMAC0/DMAC1](dma.md)).
 
 ## Finding ledger
 
@@ -162,3 +171,5 @@ transfer alignment, maximum list capacity, bandwidth.
 | Busy-poll bound and ignored timeout | ROM `mem:0x20009ca8` | observed; not a success guarantee |
 | Double-allocation and dead self-test anomalies | ROM `mem:0x2000085c/0x20009894` | observed; firmware defects |
 | Basic copy in the boot ROM | simulation of the boot ROM | dynamic analysis; no silicon timing |
+| Control count unit is one byte: count 16 changed 16 bytes; 16,384-byte copies exact | device test | device |
+| Rate of 16 KiB x 4 copies from SDRAM: 404.5 MB/s to SDRAM, 275.4 MB/s to SRAM | device test (0 mismatching words) | device |

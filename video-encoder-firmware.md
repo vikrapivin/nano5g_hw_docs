@@ -83,15 +83,13 @@ All steps are **static** unless marked; the start-up was also executed (**dynami
 4. **`main`** (`0x2018`): writes host `a00 = 0xdeaddead` (a stage marker, the first host-visible write), host `008 = 3`, host `000 = 1`
    (a DMA start with mode 3; the length and address registers are whatever the host left; the effect is unknown), then calls
    `command_loop`. The instructions after that call (host `010 = ((bs+a8 & 0x1f) + 7) >> 3`, wait until host `03c < 8`,
-   host `008 = 7`, `000 = 1`, `510 = 1`) are **never reached**: `command_loop` returns only after command 4, whose last step
-   is an endless loop. They are dead code (dynamic: none of them
+   host `008 = 7`, `000 = 1`, `510 = 1`) are **never reached**: `command_loop` never returns: command 4 ends in an endless loop (`cmd4_halt`). They are dead code (dynamic: none of them
    executes before or after any command).
 5. **`command_loop`** (`0x1f98`) first calls `ctx_create` (`0x1f78`): `operator_new(0x2ec)` (the first heap allocation, observed at
    `0x47d8`), `ctx_construct` (`0x0188`), stores the pointer at `0x475c`, and `engine_init_registers` (`0x1990`: picture engine `+00` =
    host `600 >> 1` (also kept in `ctx+0x294`), `+18` = host `120`, `+1c = 4`, `+20 = 1`, `+24` = host `124`, `+4c` = host `810`).
-   `ctx_construct` allocates the 0x2a0-byte result-record array (`0x20d0`, observed at `0x4ac8`) and the 0x2c0-byte stream-slot array
-   (observed `0x4d70`), clears S and P, points `ctx+0x278/+0x27c` at them, selects stream 0, and writes host
-   `a00 = 0x87301018`. **That value is the ready marker the host sees while the loop waits** (dynamic, experiment A: the final value of
+   `ctx_construct` allocates the 0x2a0-byte result-record array (`0x20d0`, observed at `0x4ac8`), writes host `a00 = 0x87301018`, clears the context flag words, allocates the 0x2c0-byte stream-slot array
+   (observed `0x4d70`), clears it, S and P (the result records are not cleared), points `ctx+0x278/+0x27c` at S and P, and selects stream 0. **That value is the ready marker the host sees while the loop waits** (dynamic, experiment A: the final value of
    `a00` after boot); `0xdeaddead` is only the earlier marker.
 6. The loop then waits for commands. Nothing else runs between commands: the core is idle in `command_wait`.
 
@@ -138,13 +136,13 @@ merge stub and body; the bodies are separate entries here (`0x18c4`, `0x0bec`).
 | Step | Call / write | Effect |
 |---|---|---|
 | 1 | `ctx_select_stream(ctx, stream)` | `ctx+0x290 = stream`, `ctx+0x274 = slot_array + stream*0x58` |
-| 2 | `stream_params_defaults` (`0x0a20`) | P and S to defaults: 352x288, Main profile (`P+0x1c = 1`), QP 26, period 0, `P+0x78 = 1`, `P+0x7c = 0x2710`, `P+0x80 = 0x32`, counters 0, S cleared |
+| 2 | `stream_params_defaults` (`0x0a20`) | P and S to defaults: 352x288, Main profile (`P+0x1c = 1`), QP 26, period 0, `P+0x78 = 1`, `P+0x7c = 0x2710`, `P+0x80 = 0x32`, counters 0; of S only `+0x00..+0x24`, the two 16-word arrays, `+0xcc`, `+0xd0` and `+0xd4` are cleared (the vector words `+0x28..+0x4b`, `+0xd8` and `+0xdc` keep their values) |
 | 3 | `load_stream_params_from_host` (`0x0924`) | width/height (`118/11c`), profile and level (`300`), entropy flag and cabac_init_idc (`310`), period (`308`), `810`, force-type (`3d4`), `80c`, `330` (ref enable, max refs), `900` (RC enables, init QP) |
 | 4 | picture engine `+4c` = `P+0x28` | host `810` |
 | 5 | bs `+30 = 0x32`, `+44 = 0`, `+78 = 0`, `+b4 = 0`; `ctx+0x2d8 = ctx+0x2dc = 0` | writer in raw-bit mode with emulation prevention (bit 5) enabled, counters cleared |
 | 6 | `compute_geometry`, `write_sps`, `write_pps` | NAL 0x67 then NAL 0x68; see the syntax tables in [video-encoder.md](video-encoder.md#header-writer); each ends in `bs_trailing_bits` |
 | 7 | host `a08 = ((sps_bits >> 3) << 16) + (pps_bits >> 3)` | the two NAL lengths in bytes |
-| 8 | if `ctx+0x288 == 0`: `rate_defaults_init`; and if `P+0xc4 \| P+0xc8`: `rate_init_targets` | rate-control defaults and targets (see [Rate control](#rate-control-functions)); `rate_init_targets` receives the `P` pointer, left in `r1` by the load at `0xc8c` (the callee stores it in `ctx+4`), not the stream, while `rate_state_store` gets the stream |
+| 8 | if `ctx+0x288 == 0`: `rate_defaults_init`, then, inside that same branch, `rate_init_targets` when `P+0xc4 \| P+0xc8` is non-zero | rate-control defaults and targets (see [Rate control](#rate-control-functions)); `rate_init_targets` receives the `P` pointer, left in `r1` by the load at `0xc8c` (the callee stores it in `ctx+4`), not the stream, while `rate_state_store` gets the stream |
 | 9 | `stream_slot_store(ctx, stream)` | P saved into slot `stream` |
 | 10 | if rate control on and not bypassed: `rate_state_store(ctx, stream)` | result record `stream` written |
 | 11 | host `a0c = (sps_bits + pps_bits) >> 3` | header byte count |
@@ -162,7 +160,7 @@ Properties the older notes did not record:
   second byte is `level_idc`).
 - The SPS is the same for CAVLC and CABAC; only the PPS entropy flag differs (`0x19` vs `0x1d` in the first five PPS bits).
 - `P+0x20 level_idc` is host `300 >> 2` without a mask and `write_sps` sends 8 bits, so bits above 8 of `300` stay in `P`. `P+0x50` and `P+0x54` both get host `330[11:8]`; `P+0x5c` keeps its default 0. `P+0x2c slice_qp` is not loaded from the host: `write_pps` sets it to `init_qp`. `profile == 2` is tested a second time for the 7-bit High-profile block.
-- `stream_params_defaults` does not clear `crop_x/crop_y` or the padded sizes; they are stale when the new size is aligned, and then `crop_flag` (cleared by the defaults, set only by `compute_geometry`) keeps them unused. `write_pps` ignores its second argument (0). `HOST+a08` uses `>> 3` per NAL, `a0c` uses `(sps + pps) >> 3`; both are exact because the trailing bits align each NAL.
+- `stream_params_defaults` does not clear `crop_x/crop_y`. `compute_geometry` always recomputes the padded sizes, but writes `crop_x` only when the width is not a multiple of 16 and `crop_y` only when the height is not, and sets `crop_flag` (cleared by the defaults, set only by `compute_geometry`) when either is unaligned; `write_sps` then sends both offsets, so with only one dimension unaligned the other offset is whatever an earlier header on the same P left (0 after context creation). `write_pps` ignores its second argument (0). `HOST+a08` uses `>> 3` per NAL, `a0c` uses `(sps + pps) >> 3`; both are exact because the trailing bits align each NAL.
 
 ## Command 2: picture
 
@@ -187,24 +185,21 @@ if (rate control on && !bypass) rate_state_store(ctx, stream)
 
 1. bs `+5c = 2`, then `+5c = 1` (the first write is visible only in the disassembly, the decompiler drops it; busy flag).
 2. `stream_slot_load(ctx, ctx+0x290)` copies slot -> P.
-3. if rate control is on and not bypassed: `rate_state_load` (restores the 21-word state, rewrites picture engine `+160..+17c`).
-4. `reload_frame_params` (`0x3b88`) re-reads host `31c..348`, `3cc/3d0/3d4`, `900`, `914`, `c08`, `314`. If host `900` bit 9 is set without bit 8,
-   it also sets `P+0xdc = 1` and `P+0xc8 = 1` (the engine rate flag is forced on). The `byte_thr` clamp tests the N flag of `324 - 0x780`; `vec_dump_en` is `c08 & 0x80000000` (not shifted) and `c08` is read twice. The complete list of host registers read per command is in [video-encoder.md](video-encoder.md#embedded-firmware).
+3. if rate control is on and not bypassed: `rate_state_load` (restores the 21-word state, then writes picture engine `+168`, `+16c`, `+170`, `+17c`, `+164`, `+160` in that order).
+4. `reload_frame_params` (`0x3b88`) re-reads host `3d4`, `330`, `324`, `31c`, `320`, `328`, `344`, `3cc`, `3d0`, `314`, `348`, `c08` (twice) and `900` (`914` is read later, by `frame_engine_setup`). Besides the fields in the data-structure tables it sets `P+0x5c` = host `330[3:0]` and `P+0x2c` = host `900[5:0]`, and recomputes `P+0xc8` from `900` bit 8 (`P+0xc4` is not re-read; it comes from the slot). If `P+0xc4` is non-zero and `900` bit 8 is clear, it sets `P+0xdc = 1` and `P+0xc8 = 1` (the engine rate flag is forced on). The `byte_thr` clamp tests the N flag of `324 - 0x780`; `vec_dump_en` is `c08 & 0x80000000` (not shifted) and `c08` is read twice. The complete list of host registers read per command is in [video-encoder.md](video-encoder.md#embedded-firmware).
 5. `frame_type_select` (`0x1610`): type 2 (IDR) when `P+0xbc == 0` (first frame), when the period is 0, or when the
    frame counter `P+0xb8` equals `period + 1`; otherwise type 1 (P). Host `3d4` bit 0 overrides with the type in bits 2:1. Type 2 resets
    `P+0xb8` to 0. `ctx+0x2a0 = (type == 1)`.
 6. `frame_engine_setup` (`0x4084`): clears counters, selects the handler pair from the table at `0x45c8` by `P+0x24`, derives
-   `P+0x54 = min(P+0x50, frame_num - 1)` (0 on the first frame) and the reference count `P+0x5c`, programs reference-engine
-   `+00/+04/+08/+0c/+14`, picture-engine `+84/+154/+14c/+148/+150/+144/+190/+30/+34/+140`, bs `+14/+58/+70`, `ref_planes_setup`, clears bs `+10` low
-   bits, `bs+00 = 1`, `bs+08 = 4` (CAVLC) or `0x80` (CABAC). In bypass mode it instead copies host `91c..944`.
+   `P+0x54` (0 when `P+0xb8 == 0`, which is every IDR frame, else `min(P+0x50, P+0xb8 - 1)`) and `P+0x5c = min(P+0x5c, P+0x54)` (`P+0x5c` was loaded from host `330[3:0]` by `reload_frame_params`), sets `ctx+0x2c0` (`P+0x58 != 0` and `P+0x5c > 0`) and clears `ctx+0x2cc`, then writes in this order reference engine `+00/+04/+0c/+08/+14`, picture engine `+84`, `+140`, `+154`, `+14c` (only when `P+0xc4 == 0`), `+148/+150/+144`; in bypass mode it then writes `+14c` and `+15c..+184` from host `90c` and `91c..944`; when `P+0xdc` is set it ORs `0x100` into `+140`, writes `0xf` to `+154` and writes both back to host `900` and `914`; then bs `+14/+58/+70`, picture engine `+190/+30/+34`, `ref_planes_setup`, bs `+10 &= ~7`, `bs+00 = 1`, `bs+08 = 4` (CAVLC) or `0x80` (CABAC).
 7. if not bypassed: the tail of `frame_setup` branches to `frame_rate_window_update` (`0x2320`).
 
 **Slice loop.** One iteration is one slice, not one macroblock.
 
 - `slice_type_select` (`0x1550`): slice type from the frame type, host `328` (force I) and `344` (force refresh) masks per slice, and the
   over-limit flag; stores `ctx+0x29c`, `ctx+0x2a0`, `ctx+0x2b8`.
-- `slice_setup` (`0x352c`): clears slice state, `bs+00 = 4`, `write_slice_header` (`0x1340`), picture engine `+80`, for CABAC the init words
-  `bs+48/+4c` and `bs+00 = 0x10`, `slice_limit_setup` (`0x12a4`, picture engine `+14`), reference engine `+0c/+04/+14`.
+- `slice_setup` (`0x352c`): clears `ctx+0x2c8/+0x2bc/+0x2a8`, `bs+00 = 2`, `bs+00 = 4`, reads `bs+44` into `ctx+0x2e8`, `bs+78 = 0`, `write_slice_header` (`0x1340`), picture engine `+80`, for CABAC the init words
+  `bs+48/+4c` and `bs+00 = 0x10`, `slice_limit_setup` (`0x12a4`, picture engine `+14`), then `S+0xd4 = 0`, reference engine `+0c` (low nibble kept, bit 4 set for a refresh slice, which also sets `S+0xd4 = 1`), `+04` (`is_P | profile << 4`) and, when slice mode `P+0x74` is non-zero and `ctx+0x2ac != 0` (the slice does not start at macroblock 0), `+14 = 2`.
 - The handler pair at `ctx+0x280/+0x284` is a C++ **pointer to member function** (low bit of the adjust word selects a virtual lookup,
   observed at `0x1904..0x1928`); `frame_engine_setup` loads it from the table at `0x45c8`: `{0x1ca8, 0}` (CAVLC) or `{0x1d88, 0}` (CABAC). It
   selects the **entropy coder**, not intra, inter or skip.
@@ -218,17 +213,17 @@ if (rate control on && !bypass) rate_state_store(ctx, stream)
 | fetch | `mb_fetch` (`bs+c8 = 1`, poll 0, `bs+10 = mb address`) | same |
 | end marker | slice mode on and `rec0 == 0xffffffff`: `ctx+0x2c8 = 1`, clear `0x2000a0` when `P+0x78 == 1` | same |
 | last macroblock | `P+0x34 == mb_addr + 1`: `ctx+0x2c8 = ctx+0x2cc = 1` | same |
-| decode | `decode_mb_record` (record -> S), optional `vector_row_flush` when host `c08` bit 31 | same |
+| decode | `P+0xcc = rec4 >> 26`, then `decode_mb_record` (record -> S), optional `vector_row_flush` when host `c08` bit 31 | same |
 | syntax | `mb_layer_cavlc` (`0x3d04`) | kick `bs+04 = 0x10000`, poll `bs+20` |
 | advance | `mb_advance` (`0x19d4`) | same |
-| end | flush a pending skip run with `bs_put_ue` (P slices) | final kick `0x10000` with `bs+54 = 1`, then `bs+54 = 0` |
+| end | flush a pending skip run with `bs_put_ue` (P slice with `ctx+0x2bc > 0`) | final kick `0x10000` with `bs+54 = 1`, then `bs+54 = 0` (`bs+54 = 0` is also written once before the first macroblock) |
 
 `mb_layer_cavlc` writes, in order: for a skipped macroblock only `bs+48 = cbp<<1 | 0x80` and kick 4; otherwise `bs+4c = mb_type`,
-`write_mb_type` (skip run as ue in P slices, mb_type ue, `1111` for P_8x8 sub-types, reference indices), kick `0x800` (P) for the motion data the
-engine supplies, `bs+0c` code mode 2 (intra) or 3 (inter) for the coded block pattern when it is not implied, `mb_qp_delta` as se, `bs+48/+4c`, kick 4.
+`write_mb_type` (skip run as ue in P slices, mb_type ue, `1111` for P_8x8 sub-types, reference indices (written only when `P+0x54 > 0`; the value is `P+0x5c` for every partition; one index for 16x16, two for 16x8 and 8x16, four for P_8x8, none for P_8x8ref0; one inverted bit when `P+0x54 == 1`, else ue); for intra macroblocks kick `0x80` for I_NxN only, then the chroma mode), kick `0x800` for the motion data the
+engine supplies (every coded macroblock of a P slice, intra included), `bs+0c` code mode 2 (I_NxN) or 3 (inter) for the coded block pattern (Intra16x16 has none), `mb_qp_delta` as se, `bs+48 = skip<<7 | cbp<<1 | i16` (`i16` = 1 for Intra16x16 types), kick 4. The coded `mb_type` of an inter macroblock is the class field `S+0x10`, of an I-slice intra macroblock the class mapping (0 Intra16x16, 1 I_NxN, 2 type 1), of a P-slice intra macroblock the type field `S+0x0c`.
 Intra 4x4 prediction modes come from the engine on kick `0x80` (only I_NxN). The intra chroma prediction mode is written as ue after the kick.
 
-Where the disassembly differs from the decompiler listing (disassembly wins): `mb_qp_delta` is written when `cbp != 0`, or the slice type is 0 or 2 with `mb_type != 0`, or a P macroblock has `mb_type - 6 < 0x18` (unsigned), not for every type 0; `write_mb_type` reads the type class on the inter path, overrides the type with `S.mb_type` for intra macroblocks of P pictures, maps type 3 to 4 when `ref_count == 0`, and ends with a tail branch to `bs_put_ue` after kick `0x80` (chroma mode last); after the end marker (`MBREC(0) == 0xffffffff`, read once) both macroblock loops jump to their epilogue; `mb_advance` compares `byte_thr` unsigned with `bs+44 >> 3` and `mb_addr < mb_count - 5` signed; `slice_type_select` shifts by a register, so a slice number of 32 or more tests as 0; `slice_limit_setup` in mode 1 writes only `P+0x7c = 0x7fffffff` (slice count `>= 0x1f`, signed) and never picture engine `+14`, other modes than 0, 1, 2 write nothing, and modes 0 and 2 write `0xfff` for slice count `>= 0x1f` or limit 0; `cabac_zero_words` divides (`__rt_sdiv`, `(bs+6c + 2) / 3`) before testing `n <= 0` and returns either way; the CABAC statistics word of `slice_close` is stored at `0x5ffffc + 16 * slice_count` (literal `0x1100`, one word below table RAM for slice count 0); the stats padding loop writes five words per index (`+4..+0x14`), the fifth overlapping the next record, and for index 31 reaching `0x600204`.
+Where the disassembly differs from the decompiler listing (disassembly wins): `mb_qp_delta` is written when `cbp != 0`, or the slice type is 0 or 2 with `mb_type != 0`, or a P macroblock has `mb_type - 6 < 0x18` (unsigned), not for every type 0; `write_mb_type` reads the type class on the inter path, overrides the type with `S.mb_type` for intra macroblocks of P pictures, maps the inter class 3 to type 4 when `P+0x58 == 0` and class 4 to type 3 when `P+0x58 != 0` (also rewriting `S+0x0c` from 4 to 3), codes type 4 for a P macroblock whose type field `S+0x0c` is 3 when `P+0x5c` is 0, and ends with a tail branch to `bs_put_ue` after kick `0x80` (chroma mode last); after the end marker (`MBREC(0) == 0xffffffff`, read once) both macroblock loops jump to their epilogue; `mb_advance` compares `byte_thr` unsigned with `bs+44 >> 3` and `mb_addr < mb_count - 5` signed; `slice_type_select` shifts by a register, so a slice number of 32 or more tests as 0; `slice_limit_setup` in mode 1 writes only `P+0x7c = 0x7fffffff` (slice count `>= 0x1f`, signed) and never picture engine `+14`, other modes than 0, 1, 2 write nothing, and slice mode 0 (`P+0x74 == 0`) and modes 0 and 2 write `0xfff` for slice count `>= 0x1f` or limit 0 (mode 2 first loads `P+0x80` from host `34c + 4 * slice_count` for every slice count, used or not); `cabac_zero_words` divides (`__rt_sdiv`, `(bs+6c + 2) / 3`) before testing `n <= 0` and returns either way; the CABAC statistics word is stored by `frame_end` (the literal `0x1100` is its pool), not by `slice_close`: after `cabac_zero_words`, and only when host `348` bit 31 is set, it rewrites the bits word of the last slice record with `slice_bits + esc_bits_slice` at `0x5ffffc + 16 * slice_count` (one word below table RAM for slice count 0); the stats padding loop writes five words per index (`+4..+0x14`), the fifth overlapping the next record, and for index 31 reaching `0x600204`.
 
 **Frame end** (`frame_end`, `0x0f3c`): host `918 = pic+158 & 0x3f`; for CABAC `cabac_zero_words` (`ceil((bs+6c + 2)/3)` units of `00 00 03`, added to
 the bit totals as `n*0x18`); bit totals; optional minimum-size padding (zero bytes until host `3d0[30:0] >> 3` bytes, with `bs+30 &= 0x1f` so the filler is not escaped);
@@ -521,7 +516,7 @@ stubs whose bodies the decompiler merges with them (`cmd1_header`/`encode_header
 | `0x3874` | 32 | `bs_put_se` | write se(v) through port +0c: (value<<16)\|1 | `write_pps`, `write_slice_header`, `mb_layer_cavlc` |
 | `0x3894` | 28 | `bs_put_ue` | write ue(v) through port +0c: value<<16 | `write_pps`, `write_sps`, `write_slice_header`, `mb_loop_cavlc`, `write_mb_type` |
 | `0x38b0` | 728 | `write_mb_type` | macroblock type, skip run, reference indices and intra chroma mode for one CAVLC macroblock; counts intra/inter in P+0xd8/0xd4 | `mb_layer_cavlc` |
-| `0x3b88` | 380 | `reload_frame_params` | per frame re-read of host 31c..348, 3cc/3d0/3d4, 900, 914, c08 into P | `frame_setup` |
+| `0x3b88` | 380 | `reload_frame_params` | per frame re-read of host 3d4, 330, 324, 31c, 320, 328, 344, 3cc, 3d0, 314, 348, c08, 900 into P (914 is read by frame_engine_setup) | `frame_setup` |
 | `0x3d04` | 520 | `mb_layer_cavlc` | CAVLC macroblock layer: skip kick, write_mb_type, motion kick 0x800, cbp via +0c mode 2/3, qp delta, residual kick 4 | `mb_loop_cavlc` |
 | `0x3f0c` | 340 | `ref_planes_setup` | program reference/reconstruction plane addresses 0x55003c..48 or the tiled variant, 0x550088, 0x55008c.. | `frame_engine_setup` |
 | `0x4060` | 36 | `mb_fetch` | fetch next macroblock record: +c8 = 1 and wait until 0, then +10 = MB address | `mb_loop_cavlc`, `mb_loop_cabac` |
@@ -546,7 +541,7 @@ All structures are in the heap and are addressed through the context pointer sto
 |---|---|---|
 | `+0x00` | `result_records` | pointer to the array of 8 per-stream rate-state records, `0x54` bytes each (`0x2a0` bytes, `result_records_alloc`) |
 | `+0x04` | `rate_P_ptr` | pointer to the P record the rate functions work on (set by `frame_rate_window_update`, `rate_init_targets`) |
-| `+0x08` | `rate_flag` | 1 when the engine rate flag (`P+0xc8`) is set; goes to picture engine `+178` bit 7 |
+| `+0x08` | `rate_flag` | 1 when the engine rate flag (`P+0xc8`) is set and `P+0xdc` is clear (`frame_rate_window_update`, every frame; `rate_defaults_init` sets it to 1); goes to picture engine `+178` bit 7 |
 | `+0x0c`, `+0x10`, `+0x14`, `+0x18` | `rc_c0c..rc_c18` | defaults `0x78`, `2`, `8`, `1` loaded by `rate_defaults_init`; `+0x0c` -> `+184`, `+0x10` -> `+178` bits 15:8, `+0x14` -> `+168` bits 31:28, `+0x18` -> `+17c` bit 16 |
 | `+0x20` | `buf_level` | virtual buffer level in bits; -> picture engine `+160` |
 | `+0x24` | `host910_copy` | copy of host `910` |
@@ -557,13 +552,13 @@ All structures are in the heap and are addressed through the context pointer sto
 | `+0x3c`, `+0x44` | `rc_c3c`, `rc_c44` | defaults 0 and `0x90`; -> `+180` |
 | `+0x40` | `cur_bits_per_mb` | per-macroblock bit target for the current type; -> `+15c` low 16 bits |
 | `+0x4c`, `+0x54` | `qstep_thr_a`, `qstep_thr_b` | `0x3000 / (2 * Qstep)` clamped to 0..0x1ff (default 100 and 0x32); -> `+16c` |
-| `+0x50`, `+0x58`, `+0x5c`, `+0x60`, `+0x64`, `+0x68` | `rc_c50..rc_c68` | defaults 100, 0x30, 0x30, 0x20, 0x3a, 0x5a -> `+184`, `+17c`, `+178`, `+170`, `+17c` |
+| `+0x50`, `+0x58`, `+0x5c`, `+0x60`, `+0x64`, `+0x68` | `rc_c50..rc_c68` | defaults 100, 0x30, 0x30, 0x20, 0x3a, 0x5a -> `+184` bits 15:8, `+17c` bits 7:0, `+178` bits 7:0, `+170` bits 31:16, `+170` bits 15:0, `+17c` bits 15:8 |
 | `+0x6c`, `+0x70` | `qp_max`, `qp_min` | QP window (max from host `90c[13:8]`, min floor updated per frame) |
 | `+0x74` | `rc_c74` | 0; -> `+168` bit 12 |
 | `+0x78` | `cur_target_bits` | frame bit target for the current type |
 | `+0x7c`, `+0x80` | `i_bits_per_mb`, `p_bits_per_mb` | per-macroblock targets |
 | `+0x84`, `+0x88` | `i_target`, `p_target` | per-frame targets in bits |
-| `+0x8c` | `qp_floor_margin` | QP floor margin (4, or `0x18 - log` form for small frames) |
+| `+0x8c` | `qp_floor_margin` | QP floor margin: 4 when `q2 >= 0x87a24`, else `0x18 - (q2 * 0x24) / 1000000` (`q2 = max(host 908 / host 904, 1)`; a linear term, not a logarithm) |
 | `+0x90`, `+0x94`, `+0x98` | `shortfall`, `buf_ceiling`, `buf_floor` | rate A buffer limits |
 | `+0x9c`, `+0xa0`, `+0xa4` | `banked_overshoot`, `p_since_i`, `is_p_frame` | |
 | `+0xa8` | `slot_array` | pointer to 8 stream slots of `0x58` bytes (`0x2c0` bytes) |
@@ -605,10 +600,10 @@ All structures are in the heap and are addressed through the context pointer sto
 | `+0x40` | `p40` | default 1; CABAC init word field |
 | `+0x44` | `cabac_init_idc` | host `310[3:2]` |
 | `+0x48`, `+0x4c` | `force_type_en`, `forced_type` | host `3d4` |
-| `+0x50`, `+0x54`, `+0x58`, `+0x5c` | `max_refs_m1`, `num_ref_active_m1`, `ref_cfg_en`, `ref_count` | host `330` (`+0x50` and `+0x54` get the same field `[11:8]` at header time; `+0x5c` is derived per frame) |
+| `+0x50`, `+0x54`, `+0x58`, `+0x5c` | `max_refs_m1`, `num_ref_active_m1`, `ref_cfg_en`, `ref_count` | host `330` (`+0x50` and `+0x54` get the same field `[11:8]` at header time; per frame `reload_frame_params` reloads `+0x58` from bit 31 and `+0x5c` from bits `[3:0]`, then `frame_engine_setup` recomputes `+0x54` from `+0x50` and `+0xb8` and limits `+0x5c` to `+0x54`) |
 | `+0x60` | `ref_base` | host `80c` |
 | `+0x64`, `+0x6c`, `+0x70` | `deblock_idc`, `alpha_off`, `beta_off` | host `314` |
-| `+0x74`, `+0x78`, `+0x7c`, `+0x80` | `slice_mode`, `limit_mode`, `byte_thr`, `slice_limit` | host `31c`, `320`, `324 - 0x780`, `324` |
+| `+0x74`, `+0x78`, `+0x7c`, `+0x80` | `slice_mode`, `limit_mode`, `byte_thr`, `slice_limit` | host `31c`, `320`, `324 - 0x780` (0 when negative), `324` |
 | `+0x84`, `+0x88` | `force_i_mask`, `force_refresh_mask` | host `328`, `344` |
 | `+0x8c` | `crop_flag` | 1 when either size is not a multiple of 16 |
 | `+0x90`, `+0x94` | `stats_en`, `stats_addr` | host `348` |
@@ -631,7 +626,7 @@ All structures are in the heap and are addressed through the context pointer sto
 | `+0x0c` | `mb_type` | `rec0[5:0]`; rewritten by `write_mb_type` with the type actually coded |
 | `+0x10` | `type_class` | `rec0[9:7]` |
 | `+0x24` | `qp_delta` | `rec4[19:14]` |
-| `+0x2c..+0x48` | vectors | `rec+0x20..+0x3c` per partition (x at `+0x2c/+0x34/+0x3c/+0x44`, y at `+0x30/+0x38/+0x40/+0x48`); count by type class (1, 2, 2, 4) |
+| `+0x2c..+0x48` | vectors | `rec+0x20..+0x3c` per partition (x at `+0x2c/+0x34/+0x3c/+0x44`, y at `+0x30/+0x38/+0x40/+0x48`); count by the type field `+0x0c` (1, 2, 2, 4 for 0, 1, 2, 3 and 4), P slices only: type 0 fills partition 0 from `rec+0x20/+0x30`, type 1 (16x8) fills partitions 0 and 2 (`rec+0x20/+0x30`, `rec+0x28/+0x38`), type 2 (8x16) partitions 0 and 1 (`rec+0x20/+0x30`, `rec+0x24/+0x34`), types 3 and 4 all four; unused partitions are zeroed and other type values leave the fields unchanged |
 | `+0x4c..+0x8b`, `+0x8c..+0xcb` | arrays | two 16-word arrays, cleared by `stream_params_defaults` and never otherwise accessed |
 | `+0xcc` | `chroma_pred` | `rec0[15:14]` |
 | `+0xd0` | `i16_pred` | `rec0[13:12]` |
@@ -701,7 +696,7 @@ reconstruction are **not** in the firmware: they happen in hardware, triggered b
 Mode 3 is written once in `main` followed by a start; mode 7 appears only in dead code. The channel completes in a polled `030 == 1`. The write order, the sites and the chunk layouts are listed in [video-encoder.md](video-encoder.md#embedded-processor-local-ram-and-dma); every program-issued copy runs inside the `bs+5c` busy window while the mode-3 start is outstanding.
 
 **Bitstream engine facts** (derived from use, see the table below): the raw-bit port takes `(value, count)` and needs `+34` ready; `+0c` is a combined Exp-Golomb port; the writer inserts emulation-prevention
-bytes (`+78` counts them) only while `+30` bit 5 is set, and the firmware clears that bit for zero padding, for `00 00 03` CABAC units and for the end-of-NAL filler; every NAL is closed by 32 one-bits (plus 8, 16 or 24 more
+bytes (`+78` counts them) only while `+30` bit 5 is set, and the firmware clears that bit for the zero padding of `frame_end`, for the `00 00 03` CABAC units and, inside the end-of-NAL flush, after the 32 one-bits and the alignment filler have been written (so only the burst-padding words of ones that follow are unescaped); every NAL is closed by 32 one-bits (plus 8, 16 or 24 more
 depending on the alignment state `+68`) and a pad to an 8-word output burst; a macroblock record advances by a `+c8` write-1-poll-0 handshake; start codes are written as the 32-bit value 1 and **clamped to one escape** by `write_slice_header`
 (`if (+78 != 0) +78 = 1` right after the start code), which suggests the engine counts the zero bytes of a start code as an escape candidate even though it does not insert one.
 
@@ -715,11 +710,11 @@ Offsets are the host offsets.
 | Offset | Name | R/W | Used by | Role |
 |---|---|---|---|---|
 | `+000` | HOST_DMA_START | W | `stats_table_dma`, `dma_row_chunks`, `main` | DMA start, written 1 |
-| `+008` | HOST_DMA_MODE | W | `dma_row_chunks`, `main` | DMA mode: 3 in main (before the loop, one start), 5 for every local-to-system copy (rewritten for each transfer) |
+| `+008` | HOST_DMA_MODE | W | `stats_table_dma`, `dma_row_chunks`, `main` | DMA mode: 3 in main (before the loop, one start), 5 for every local-to-system copy (rewritten for each transfer) |
 | `+00c` | HOST_DMA_WORDS | W | `stats_table_dma`, `dma_row_chunks` | DMA length in words (32 for 128-byte chunks, 2 or 1 words in the statistics copy, a tail of `(len >> 2) % 32` words for a vector row, `len` = `0x280` or `(mb % 40 + 1) * 16`) |
 | `+010` | HOST_OUT_ALIGN | W | `bs_flush_and_wait`, `main` | written 0 in the end-of-NAL flush, after `bs+30 &= 0x1f` and before the polls of `03c`/`038` (output alignment); also written in the dead tail of main |
 | `+014` | HOST_DMA_SYS_ADDR | W | `stats_table_dma`, `dma_row_chunks` | DMA system address (host 348[30:0] statistics table, host c08[30:0] vector rows, plus chunk offsets) |
-| `+020` | HOST_DMA_LOCAL_ADDR | W | `stats_table_dma`, `dma_row_chunks` | DMA local address (0x600000 table RAM + n*0x80) |
+| `+020` | HOST_DMA_LOCAL_ADDR | W | `stats_table_dma`, `dma_row_chunks` | DMA local address (0x600000 + n*0x80 for the statistics table, 0x6002a0 + n*0x80 for vector rows) |
 | `+030` | HOST_DMA_DONE | R | `stats_table_dma`, `dma_row_chunks` | DMA done, polled after every chunk with an exact compare against 1 (not a bit test, fresh read, no delay); never read before a start; `008/00c/014/020` are never read |
 | `+038` | HOST_OUT_DMA_STATE | R | `bs_flush_and_wait` | output DMA state, polled until 0x80 or 1 in the flush (a second read only when the first is not 0x80) |
 | `+03c` | HOST_OUT_FIFO_WORDS | R | `bs_flush_and_wait`, `main` | words pending in the 8-word output burst; `03c` is read twice before the padding loop (zero test, then `8 - n`); flush pads with 32-bit words of ones until it reads 0 |
@@ -745,7 +740,7 @@ Offsets are the host offsets.
 | `+340` | HOST_REF_READ1 | R | `ref_planes_setup` | copied to picture engine +98 |
 | `+344` | HOST_FORCE_REFRESH_MASK | R | `reload_frame_params` | per-slice force-refresh bit mask |
 | `+348` | HOST_STATS_ADDR | R | `reload_frame_params` | bit 31 enable, [30:0] host address of the slice statistics table |
-| `+3cc` | HOST_BIT_LIMIT | R | `reload_frame_params` | bit 31 enable, [30:0] per-slice bit limit |
+| `+3cc` | HOST_BIT_LIMIT | R | `reload_frame_params` | bit 31 enable, [30:0] limit on the frame's accumulated bits (`ctx+0x2e0`), compared at the end of each slice |
 | `+3d0` | HOST_MIN_FRAME_SIZE | R | `reload_frame_params` | bit 31 enable, [30:0] minimum frame size in bits (zero padding) |
 | `+3d4` | HOST_FORCE_TYPE | R | `load_stream_params_from_host`, `reload_frame_params` | bit 0 force picture type, bits 2:1 the type |
 | `+50c` | HOST_DONE_FLAG | W | `cmd5_set_bypass`, `encode_headers`, `frame_finish` | written 1 when a command completes (header, frame, command 5) |
@@ -788,7 +783,7 @@ Block description: [video-encoder.md](video-encoder.md#block-0x00520000--bitstre
 
 | Offset | Name | R/W | Used by | Role |
 |---|---|---|---|---|
-| `+000` | BS_MODE_CTRL | W | `write_pps`, `write_sps`, `slice_setup`, `frame_engine_setup` | writer mode: 4 raw-bit mode, 1 frame start, 2 and 0x10 (CABAC slice init) at slice set-up |
+| `+000` | BS_MODE_CTRL | W | `write_pps`, `write_sps`, `slice_setup`, `frame_engine_setup` | writer mode: 4 raw-bit mode (headers, and every slice set-up after the 2), 1 frame start, 2 then 4 at every slice set-up, 0x10 at slice set-up for CABAC (after `+48`/`+4c`) |
 | `+004` | BS_KICK | W | `mb_loop_cabac`, `write_mb_type`, `mb_layer_cavlc` | kick: 4 residual, 0x800 motion data, 0x80 intra prediction modes, 0x10000 CABAC macroblock / slice end |
 | `+008` | BS_ENTROPY_MODE | W | `frame_engine_setup` | entropy mode: 4 CAVLC, 0x80 CABAC |
 | `+00c` | BS_GOLOMB_PORT | W | `bs_put_se`, `bs_put_ue`, `mb_layer_cavlc` | Exp-Golomb port: value<<16 \| (0 ue, 1 se, 2 intra cbp code, 3 inter cbp code) |
@@ -874,7 +869,7 @@ Block description: [video-encoder.md](video-encoder.md#block-0x00560000--referen
 | `+004` | PR_TYPE_PROFILE | W | `slice_setup`, `frame_engine_setup` | is_P \| profile << 4 |
 | `+008` | PR_REFSET | W | `frame_engine_setup` | 0x1000000 (even frame) or 1 (odd): alternating reference set |
 | `+00c` | PR_SLICE_FLAGS | RW | `slice_setup`, `frame_engine_setup` | is_P; per slice read-modify-write (low nibble kept, bit 4 = refresh) |
-| `+014` | PR_CTRL | W | `frame_engine_setup` | 3 at frame start; 2 per slice from the second macroblock on in slice mode |
+| `+014` | PR_CTRL | W | `frame_engine_setup` | 3 at frame start; 2 for every slice that does not start at macroblock 0, when slice mode `P+0x74` is non-zero |
 
 ### Macroblock record engine (`0x200000`)
 
@@ -1057,7 +1052,7 @@ The iPod OS 1.0.1 uploads a `0x4624`-byte program. Structurally it is the same p
 | The firmware never writes host `114`; the clearing event is not known | `firmware 0x1f08` (read only) | static |
 | Emulation prevention is gated by bs `+30` bit 5; start codes are written as the 32-bit value 1 and `+78` is clamped to 1 after one | `firmware 0x0bec`, `0x0f3c`, `0x1340`, `0x025c` | static; dynamic |
 | `frame_finish` reads bs `+60` and writes it back; `slice_close` reads bs `+80` and discards it | `firmware 0x0d1c..0x0d20`, `0x1234` | static |
-| Statistics DMA sends the header total 40 times, then 512 bytes plus one word | `firmware 0x0d60..0x0e60` | static; dynamic (G) |
+| Statistics DMA sends the first two table words (header total and the first word of record 0) 40 times, then 512 bytes plus one word | `firmware 0x0d60..0x0e60` | static; dynamic (G) |
 | Vector words `(type & 7) << 28 \| (v20 & 0x3ff) << 16 \| v30 & 0x1ff`; intra/skip `intra << 31 \| skip << 15` | `firmware 0x1b5c` | static; dynamic (G) |
 | 1.0.1 program: same structure, integer rate control with a table, no floating point, backup store absent | `firmware 0x26a0`, `0x2258` (1.0.1 addresses) | static |
 | Writer data ports use different ready predicates (`+34 != 0` raw bits, `== 1` Golomb); raw-bit order `+40`, `+3c`, `+38`; kick done polls `+50`/`+20`; `+00` sequence per header, frame and slice | `firmware 0x4374`, `0x3874`, `0x3894`, `0x3d04`, `0x4084`, `0x352c` | static |
