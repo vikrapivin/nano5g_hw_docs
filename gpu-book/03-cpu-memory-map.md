@@ -120,8 +120,8 @@ to 31 go to VIC0 at `0x38e00000`, inputs 32 to 63 to VIC1 at `0x38e01000`), so i
 | source-side clear | `0x38e0200c` | write `0x00200000` |
 | vector read and end of interrupt | `0x38e01f00` | the read selects, the write completes |
 
-The line is the AND of the status and enable registers, level sensitive (device; G-16); its behaviour on the unit
-is in [chapter 7](07-events-and-waits.md), section 7.5. How the OS installs and dispatches the handler is in
+The line is level sensitive and follows the AND of the status and enable registers with the enable words `0x8775` and 0 (device; G-16); whether it
+depends on enable bit 15 is open (GPU-Q28, G-143); its behaviour on the unit is in [chapter 7](07-events-and-waits.md), section 7.5. How the OS installs and dispatches the handler is in
 [chapter 10](10-os-driver.md), section 10.8.
 
 ## 3.6 The bus-word blocks

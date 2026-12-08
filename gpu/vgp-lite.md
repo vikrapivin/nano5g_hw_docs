@@ -135,7 +135,7 @@ loader and these packet builders have not run on a device.
 
 [Target memory and submission](submission-driver.md) now covers allocation
 layouts, new contexts, selected vertex fields, FIFO-C delimiters, render plans,
-fences and recovery. Still unresolved are the cause of the multi-quad frame stall and of the colour of long instruction chains, independent
+fences and recovery. Still unresolved are the cause of the multi-quad frame stall and of the constant factor of 3 in the colour of long instruction chains, independent
 program generation, full metadata/state binding, complete vertex dispatch,
 platform memory/cache integration and offscreen pixel verification.
 

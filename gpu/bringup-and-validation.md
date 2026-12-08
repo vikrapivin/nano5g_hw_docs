@@ -2,7 +2,7 @@
 
 The current evidence supports register/transport and VGPLite program-loading analysis, backed by device tests on one unit. The device tests cover the register path (identity, reset,
 parameter set-up, MMU, events), 2-D and 3-D frames of 32 x 16 and 64 x 32 pixels and 51 test vertex programs; they
-did not cover a GLES conformance run, performance, depth, blending or multi-tile targets.
+did not cover a GLES conformance run, performance, depth buffer format, blending or multi-tile targets.
 
 ## Executed original routines
 
@@ -65,4 +65,4 @@ sampled (red and green seen, blue not) and 21 of 22 programs matched the instruc
 | Claim | Evidence | Type | Search boundary | Remaining unknowns |
 |---|---|---|---|---|
 | Selected helper outputs and write traces from original instructions | Routines listed in [evidence](evidence.md) | executed | Controlled inputs, scripted status; context wait stubbed | Device behavior and untested branches |
-| Physical graphics is partly demonstrated | Register walk, status values, 2-D and 3-D frames, texture sample and 51 programs on one unit ([MBX Lite](mbx.md), [instruction set](vgp-lite-isa.md)) | device test | 32 x 16 and 64 x 32 targets; core type 2 with a tile plan for type 1 | Depth, blend, multi-tile, GLES |
+| Physical graphics is partly demonstrated | Register walk, status values, 2-D and 3-D frames, texture sample and 51 programs on one unit ([MBX Lite](mbx.md), [instruction set](vgp-lite-isa.md)) | device test | 32 x 16 and 64 x 32 targets; core type 2 with a tile plan for type 1 | Depth buffer format, blend, multi-tile, GLES |

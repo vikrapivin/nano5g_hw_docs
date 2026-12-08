@@ -116,9 +116,9 @@ point-sprite corner selection are not established on the unit: a payload bit 18 
 
 ### 9.5.1 Primitives per frame
 
-Frames with one primitive completed in every test. Frames with two or more primitives and no state packet between them did not complete (identical full-target quads 2, 3, 4, 6, 8 and 12; 8 and 160 small quads of 14 words; the two-quad depth frames): status 0, no
-geometry done for 200 ms, FIFO occupancy 0 at the end, so the core had taken the stream; the number of quads, the parameter-memory size (3, 7, 31 pages) and pacing made no difference (G-54, device; 19 stalled scripts). With a state packet (mask 1, state word 0 only) before the second primitive, two-primitive frames
-completed (145 frames of the blend, logic-op and colour-write series). The common factor of stalling frames is two or more primitives with no state packet between them; which part of that packet matters was not separated (G-54; open, the multi-primitive-stall part of GPU-Q13). A hardware reset recovers a stalled core and the next frame starts clean
+Frames with one primitive completed in every test. Frames with two or more primitives and no state packet between them did not complete (identical full-target quads 2, 3, 4, 6, 8 and 12; 8 and 160 small quads of 14 words; the two-quad depth frames of the first round; three quads; two quads with no marker): status 0, no
+geometry done for 200 ms, FIFO occupancy 0 at the end, so the core had taken the stream; the number of quads, the parameter-memory size (3, 7, 31 pages) and pacing made no difference (G-54, G-141, device; 19 stalled scripts, 22 further stalled frames). With a state packet (mask 1, state word 0 only) before the second primitive, two-primitive frames
+completed (145 frames of the blend, logic-op and colour-write series and 28 two-quad depth frames with the packet and marker 0 between the quads, G-138). The common factor of stalling frames is two or more primitives with no state packet between them; which part of that packet matters was not separated (G-54; open, the multi-primitive-stall part of GPU-Q13). A hardware reset recovers a stalled core and the next frame starts clean
 (G-65).
 
 ## 9.6 Clipping, divide by w and the o5 plane outputs
@@ -139,7 +139,9 @@ Output `o5` (output word `0xf0020004`, 32 x 16 quad, with and without a plane-en
 | none (all +1) | drawn | drawn | drawn |
 
 A negative x or y lane of `o5` removes the primitive without any enable bit; the z lane does so only with bit 20; the w lane never does alone; enable bits 21..25 changed no result. The earlier all-lanes-negative result is therefore caused by the x and y lanes and does not show that each of bits 25:20 enables a plane
-fed by `o5` (G-81, device; 12 + 42 plane frames). Which output or lane each plane reads and what consumes the x and y lanes of `o5` is open (GPU-Q30; only `o5` was written besides position and colour). The OS uses the plane-enable bits 25:20 as the six user clip-plane enables of the output word (G-98, observed
+fed by `o5` (G-81, device; 12 + 42 plane frames). Which output or lane each plane reads and what consumes the x and y lanes of `o5` is open (GPU-Q30).
+
+The other outputs (64 x 32 target, quad of +-0.5, output word `0xf0020004` with each bit 20..25 or none, G-140, device): a write of -1 in all four lanes to `o4`, `o6` or `o7` never removed the primitive (512 pixels in every setting, one lane at a time with each bit also 512); `o5` with all lanes negative removed it with no bit; with bit 20 a negative lane 0, 1 or 2 removed it alone and lane 3 did not; with bits 21..25 lanes 0 and 1 removed it and lanes 2 and 3 did not. A write to `o8` made the frame complete with no pixels for every value tried (+1 in all lanes, one lane -1, all -1, with and without a bit). Enable bits 21..25 are therefore not read from `o4`..`o8`, and what they read is open (GPU-Q30). The OS uses the plane-enable bits 25:20 as the six user clip-plane enables of the output word (G-98, observed
 `osos mem:0x08209f38`). The `o2`, `o4` and `o5` written with constants do not alter the colour; `o3` carries the unit-0 texture coordinate (G-91, device).
 
 ## 9.7 Texturing
@@ -255,7 +257,7 @@ table of chapter 4, section 4.4.3: this table shows which of them the flips conf
 ### 9.8.2 State word 1 and the header payload
 
 State word 1 from `0xe0000000` (alpha function ALWAYS, reference 0): only bit 31 changed the picture, nothing drawn, the alpha function field 7 to 3 (LEQUAL) with reference 0 against quad alpha 0.8. Bits 30 and 29 (fields 5 NOTEQUAL and 6 GEQUAL, true for these values) and all reference and combiner bits drew the same picture (G-78, device).
-The alpha-function and depth-function fields follow the GL comparison order NEVER, LESS, EQUAL, LEQUAL, GREATER, NOTEQUAL, GEQUAL, ALWAYS (G-127, inferred from these three results and the alpha sweep of section 9.9.1; the other depth codes were not tried).
+The alpha-function and depth-function fields follow the GL comparison order NEVER, LESS, EQUAL, LEQUAL, GREATER, NOTEQUAL, GEQUAL, ALWAYS (G-127, inferred from these three results and the alpha sweep of section 9.9.1; of the other depth codes LESS (1) and GREATER (4) behave so in section 9.9.2).
 
 Header payload from `0x20000`: bits 0..16 and 19..26 left the picture unchanged (bit 17 cleared as well). Bit 18 flipped drew nothing (it belongs to the cull and front-face selection, bits 18 and 19, of chapter 4); bit 27 flipped stalled the frame (status `0x100` seen, `0x10` never, 200 ms)
 (G-78, device). The OS's 2-D draws keep only bit 27 of the payload (G-47, observed), which is the bit that stopped geometry in the 3-D pass-through frame; this difference between the 2-D and 3-D forms is not explained (open).
@@ -274,8 +276,9 @@ Header payload from `0x20000`: bits 0..16 and 19..26 left the picture unchanged 
 | Alpha test functions 0..7 against reference `0x80` (state word 1 bits 31:29 and reference in 28:21; state word 0 `0x22200e80 \| 1 << 14`; source quad alone, alpha `0x40` or `0xc0`) | 0 drew nothing; 1 (LESS) and 3 (LEQUAL) drew only alpha `0x40`; 2 (EQUAL) nothing; 4 (GREATER) and 6 (GEQUAL) only `0xc0`; 5 (NOTEQUAL) and 7 (ALWAYS) both | G-82, device; 16 frames |
 | Alpha-test ordering | LESS against LEQUAL and GREATER against GEQUAL are not separated because the alphas never equalled the reference | G-82, open part |
 | The alpha test took effect when carried by a packet with words 0 and 1 before a single primitive | yes | G-83, device |
+| Depth test inside one frame (`+0x6dc` = `0x3f800001`, function LESS, depth write on) | the nearer of two overlapping quads wins in both draw orders; nothing is kept between frames | G-138, device (section 9.9.2) |
 
-### 9.9.2 Not established
+### 9.9.2 Blend against a destination, logic op and the depth test
 
 Two overlapping quads (64 x 32 target, destination quad `0xff3366cb` first, source quad `0xffbf8040` second, 120 overlap pixels; the packet before the second quad had mask 1, state word 0 only) (G-83, device; 145 two-primitive frames):
 
@@ -286,8 +289,15 @@ Two overlapping quads (64 x 32 target, destination quad `0xff3366cb` first, sour
 | colour write off (bit 8) in the same packet | source quad still drawn |
 
 Blend factors, logic op and colour write off showed no effect when carried by a mask-1 packet before the second of two primitives although each changes the picture when set in the first packet of a one-primitive frame. Whether a state packet between primitives is applied, and from which primitive on, was not separated; so the factor codes against a
-non-empty destination, the logic-op field and the partial colour mask are open (G-83, GPU-Q17). The depth test itself (compare functions, writes, clear) has not been seen working: depth function field 5 fails against an absent buffer and fields 3 and 6 draw (G-78); the depth registers `+0x674` (address of a depth buffer), `+0x6dc` (`0x3f800001`), `+0x610` (three test values in place of the OS value `0x00030001`: `0x30003`; `(tiles across - 1) << 7 | 3`; the
-same with 2 in the low field) and `+0x85c` bit 19, together and each alone, were followed by a two-quad frame that never completed (status `0x100` at once, no geometry done, status 0 after 200 ms); the two quads follow each other with no state packet, the pattern that stalls with normal depth registers, and no frame with unchanged depth registers was run, so these registers are not shown to be the cause (G-84, device; 3 + 7 frames; GPU-Q16). Polygon offset is open.
+non-empty destination, the logic-op field and the partial colour mask are open (G-83, GPU-Q17). The depth test works inside one frame (G-138, G-139, device). Frames of one primitive each (32 x 16 target, quad A at z 0.3 covering 128 pixels, quad B at z 0.7 covering 128 pixels, overlap 72; state word 0 with the function field replaced and bit 7 clear, so depth write on; 46 single frames, all completed; the reference frames used function 7 with depth write off):
+
+| `+0x6dc` | function | outcome |
+|---|---|---|
+| unwritten | LESS (1) | nothing drawn in all four frames of both orders |
+| unwritten | GREATER (4) | the whole primitive drawn in all four frames of both orders (128 pixels each) |
+| `0x3f800001` | LESS | the whole primitive drawn in all four frames of both orders |
+
+The words read back at the depth-buffer address (arena offset 0, or the `+0x674` address) stayed 0 in all frames, so no depth value reached that memory, and the second frame of a pair behaved as the first: nothing is kept between frames. Two-quad frames (a mask-1 packet and marker 0 between the quads; 28 frames, all completed): with depth off the later quad wins the overlap (A then B shows B, B then A shows A); LESS without `+0x6dc` draws nothing; LESS with `+0x6dc` = `0x3f800001` shows the nearer quad A (z 0.3) in the overlap in both orders, 184 pixels drawn (128 + 128 - 72). Inferred: the test runs inside a frame against an on-chip buffer that starts at the `+0x6dc` value and is not written to memory, and a smaller z is nearer; the start value only needs to be above both z values (1.0 with bit 0 set was the only value run, so the roles of the value and of bit 0 are not separated). `+0x674` (a depth-buffer address), `+0x85c` bit 19 and `+0x610` = `0x30003` or `(X - 1) << 7 | 2` each written alone changed none of this; `+0x610` = `(X - 1) << 7 | 3` made all frames complete with no pixels, the depth-off reference frames included. Not run: the other functions, depth write off with the test on, `+0x6dc` with other values, the format of any buffer. The earlier two-quad frames with these registers stalled because no state packet separated the quads (G-84, G-54). A driving program with `+0x6dc` = `0x3f800001` drew the overlap of a lit textured scene correctly inside one frame (G-145). Polygon offset is open.
 
 ### 9.9.3 Anti-aliasing
 

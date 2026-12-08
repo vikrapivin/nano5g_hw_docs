@@ -284,9 +284,14 @@ pairs are in [chapter 8](08-control-registers.md), section 8.6.
 
 When the OS runs out of parameter memory it uses a growth buffer and restarts as a partial render through `+0x80c` = 0 and
 `+0x808` = 1 (G-61, observed `osos mem:0x0829a21c`, `0x082d6af8`, `0x082a2124`; the purpose is inferred and the path was not run on
-the unit; the OS path is in [chapter 10](10-os-driver.md), section 10.7). No device run was a valid exhaustion test: the scenes meant
-to exhaust parameter memory either ended in the two-primitive stall with no event `0x20` or froze the unit with 160 unpaced quads at
-3 and 5 pages (G-54, G-66; [chapter 15](15-device-findings.md), section 15.1.2). Event `0x20` was seen only after a CPU store (G-21).
+the unit; the OS path is in [chapter 10](10-os-driver.md), section 10.7). On the unit, 160 quads of 14 words (marker 0 after each, marker 1 after the last)
+were written with the FIFO occupancy polled to 0 before each quad: with 3 pages the status read 0 until 66 quads and `0x20` after the
+next one, with 5 pages 133 and 134; the occupancy field then read 7 and did not fall within 200 ms, and geometry done never appeared (device, G-142).
+That is 33.5 quads per page after the seed page at both sizes for this scene (random small quads on a 32 x 16 target; the per-quad
+space depends on the tiles a quad touches). The same 160 unpaced quads at 6 pages (5 x 33.5 = 167 quads) left the status 0 with the
+occupancy 0, with no `0x20`. The unpaced scenes at 3 and 5 pages froze the unit (G-66), which fits a CPU write that blocks on a FIFO
+the core no longer takes (inferred; GPU-Q25). The runs ended at the poll timeout, so the acknowledge of `0x20`, the growth buffer and
+the restart through `+0x80c` and `+0x808` were not run (open).
 
 ## 4.6 MMU and level-2 tables
 

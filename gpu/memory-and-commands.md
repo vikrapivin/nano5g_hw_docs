@@ -129,7 +129,7 @@ are ignored by the original.
 **Occupancy on the unit (device test).** With a pass-through program and 14-word quads, the occupancy field (status bits 23:16) read 0 within 1 us after every burst of 84
 words plus markers written to window A (27 bursts, 160 quads, parameter memory of 7 pages), and read 0 after complete scenes whose geometry never finished, so the core took
 the stream even when it raised no event. It read `0x80` after a stalled vertex processor had been fed a frame (submission-driver 9.8). With parameter memory of 3 pages
-or 5 pages, a stream of 160 quads written without waiting stopped the unit on USB (submission-driver 9.9).
+or 5 pages, a stream of 160 quads written without waiting stopped the unit on USB; written with a wait for an empty FIFO before each quad it raised `0x20` after 67 and 134 quads and the occupancy field stuck at 7 (submission-driver 9.9).
 
 The call at `0x08299b10` uses window B and computes free bytes as:
 

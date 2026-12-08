@@ -106,15 +106,16 @@ Further rules:
   register sequence.
 - A wait without a limit is a hang on a stalled core: the OS waits 0.5 s in 50 us steps in most places and treats
   failure as a panic (observed G-60). A driver should bound every wait and treat a timeout as a stall (rule 11.9).
-- The interrupt line is VIC1 raw bit 21 (source 53) and follows status AND enable; it is 0 at idle, 1 from geometry
-  done until the acknowledge with enable `0x8775`, and 0 with enable 0 (device G-16). Source 53 was not enabled in the
+- The interrupt line is VIC1 raw bit 21 (source 53) and follows status AND enable with the two enable words tried; it is 0 at idle, 1 from geometry
+  done until the acknowledge with enable `0x8775`, and 0 with enable 0 (device G-16). A driver that enabled single events without bit 15
+  received no interrupt at its first wait, and with `0x8775` received three interrupts per frame (device G-143); bit 15 is not established as the cause (GPU-Q28). Source 53 was not enabled in the
   controller during those runs (device G-131). A polling driver may keep enable 0 and read the status directly: the
   status register shows events with any enable word (device G-20).
 - The OS handler polls `0x39400004` until it differs from 1 before reading status; on the unit it read 0 at every
   point of a frame (observed G-23; device G-24).
 - A CPU store of 1 to the status register sets status bit `0x1` at once, with any enable word; the OS uses it to make
   its handler pump the command rings and it has no effect on the core's own state (observed, device G-201). Events
-  `0x1`, `0x2`, `0x200` and `0x20` were seen only after a CPU store (device G-21); the status bits `0x7ff` can be
+  `0x1`, `0x2` and `0x200` were seen only after a CPU store, `0x20` also from a full parameter memory (device G-21, G-142); the status bits `0x7ff` can be
   stored by the CPU, `0x8000` cannot (device G-20). A write of 1 to `+0x834` raises `0xc0` (device G-19).
 - Reading status with a stale value is hazardous when a CPU store set a bit the core never raised; clear such bits by
   acknowledge before a frame (device G-20, G-21).
@@ -123,16 +124,16 @@ Further rules:
 
 Frames of two or more primitives without a state packet between them never raised geometry done (2 to 160 quads,
 3, 7 and 31 parameter pages, paced or not); frames with a state packet before the second primitive completed
-(device G-54; 19 stalled scripts, 145 completed frames). The constraint is observed on the unit only; its cause is
+(device G-54; 19 stalled scripts, 145 completed frames; also three quads and two quads without a marker stall, G-141; 28 two-quad frames with a mask-1 packet and marker 0 completed, G-138). The constraint is observed on the unit only; its cause is
 open. A state packet with mask 1 between two primitives changed no blend factor, logic op or colour write (device G-83).
-The depth registers `+0x674`, `+0x6dc`, `+0x610` and `+0x85c` bit 19 were followed by a two-quad frame that never
-completed, so they are not shown to be the cause (device G-84). The OS emits one state mask per validated draw (observed
+The depth registers `+0x674`, `+0x6dc`, `+0x610` and `+0x85c` bit 19 were first followed by a two-quad frame that never
+completed (device G-84); with one primitive per frame, and with a mask-1 packet between two quads, `+0x6dc` = `0x3f800001` makes the depth test work inside the frame (device G-138, G-139). The OS emits one state mask per validated draw (observed
 G-44, G-58), which keeps a state packet between draws that change state; whether the OS also sends one between
 primitives of the same draw is not established.
 
 Related stalls: three program frames stopped the vertex processor (device G-56), among them a read of `a0` one or two
 instructions after `arl` (G-107; hazard table in [chapter 6](06-opcode-reference.md), section 6.4); the OS light-loop
-built-in programs keep a distance of 3 or more (observed G-100). Frames of 2 or more quads with 8 to 250 adds never completed (device G-121). Bits 18 and 19 of
+built-in programs keep a distance of 3 or more (observed G-100). Frames of 2 or more quads with 8 to 250 adds never completed (device G-121); a 115-instruction user program drew correctly in a driving program (device G-145). Bits 18 and 19 of
 state word 0 stopped the render and mip bit 30 alone stopped the core (device G-78, G-90).
 
 ## 11.9 Recovery rule
@@ -153,7 +154,7 @@ script cost 23 ms, 16 ms of it the reset delay (device G-69).
 | that a vertex-processor bypass is available for 2-D draws | the OS draws them as quads through stage 11 and uses no bypass; a hardware bypass is not established; without stage 11 a 2-D fill drew nothing | observed G-77; device G-76 |
 | that an MMU level-2 entry change is seen at once | entries are used only after a flush | device G-33 |
 | that status bit `0x8000` or `0x1` come from hardware | CPU stores set them; no hardware source found | device G-20, G-21, G-201 |
-| that an exhausted parameter memory raises `0x20` | no `0x20` was seen in any test | device G-66 |
+| that the OS recovery from `0x20` works on the unit | `0x20` is raised and the core stops taking the stream; the acknowledge and restart were not run | device G-142 |
 | that blend against a destination, logic ops or the partial mask are established | not covered | device G-83 |
 | that the OS's anti-aliasing path works | setting the anti-aliasing registers made frames draw nothing | device G-85 |
 | that `0x39400004` or `0x3d500400` change core behaviour | they never moved with the core and a stored word changed nothing | device G-24, G-25 |
@@ -183,7 +184,7 @@ script cost 23 ms, 16 ms of it the reset delay (device G-69).
 | 16 | Bound every wait; on a timeout run the 16-cycle recovery plus `+0x85c` = `0x80` | observed, device | G-60, G-65 |
 | 17 | Use the uncached alias or clean and invalidate around core-visible buffers; the OS never invalidates after render | observed, inferred | G-38, G-63 |
 | 18 | Keep programs away from `a0` reads within two instructions of `arl` | device, observed | G-107, G-100 |
-| 19 | Do not rely on the background register, the anti-aliasing registers or the depth registers | device | G-75, G-84, G-85 |
+| 19 | Do not rely on the background register or the anti-aliasing registers; the depth test needs `+0x6dc` = `0x3f800001` and works inside one frame only | device | G-75, G-85, G-138 |
 | 20 | Acknowledge before a frame bits that a CPU store may have set | device | G-20, G-21 |
 
 ## 11.12 Established device steps of the bring-up sequence
@@ -216,7 +217,7 @@ from the rules above:
 
 - a stalled vertex processor and its recovery: rules 16 and 18 (G-65, G-107);
 - two or more primitives without a state packet: rule 14 (G-54, G-121);
-- unpaced 160-quad scenes at 3 and 5 pages that froze the unit (G-66);
+- unpaced 160-quad scenes at 3 and 5 pages that froze the unit, and the `0x20` the paced runs raised (G-66, G-142);
 - a word-count mismatch of the state packet: rule 10 (G-52, G-53);
 - stale status after CPU stores of bits no hardware source sets: rule 20 (G-20, G-21);
 - the frame-buffer cache rule: rule 17 (G-63).

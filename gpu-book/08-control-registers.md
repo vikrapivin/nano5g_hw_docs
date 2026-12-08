@@ -59,8 +59,9 @@ processor; the recovery trials are in [chapter 15](15-device-findings.md), secti
 Bits `0x388` (bits 3, 7, 8, 9) are preserved from the register at every geometry start; the OS never sets them in the plan (observed,
 G-55). X and Y are the padded tile counts across and down of the render target (G-74, G-40). The geometry-start write is a
 read-modify-write in the OS: the value is taken from the plan and from the register's current content. The effect of bit 19 of this register on the depth path was tried together with
-`+0x674`, `+0x6dc` and `+0x610` and each alone, always followed by a two-quad frame that never completed; the same two-primitive form
-stalls with normal values, so none of the four is shown to be the cause (device, G-84).
+`+0x674`, `+0x6dc` and `+0x610` and each alone, first always followed by a two-quad frame that never completed; the same two-primitive form
+stalls with normal values (device, G-84). With one primitive per frame, and with a mask-1 packet between two quads, `+0x6dc` = `0x3f800001`
+makes the depth test work, `+0x674` and `+0x85c` bit 19 change nothing, and `+0x610` = `(X - 1) << 7 | 3` blanks every frame (device, G-138, G-139).
 
 ## 8.3 Event registers
 
@@ -160,7 +161,7 @@ when all ones were written (device, G-13).
 | Order | Register | OS value | Held bits | Notes |
 |---|---|---|---|---|
 | 1 | `+0x608` | tile-list address, a context-dependent address (`osos mem:0x082c1a88`); its format is unresolved | `0x01fffffc` | same as `+0x844` |
-| 2 | `+0x610` | `0x00030001`; with depth buffer `(macro-padded X - 1) * 0x80`; bit 1 = depth buffer used; bit 0 cleared in one scissor case | `0x000b7f83` | depth tile pitch and flags (G-84) |
+| 2 | `+0x610` | `0x00030001`; with depth buffer `(macro-padded X - 1) * 0x80`; bit 1 = depth buffer used; bit 0 cleared in one scissor case; on the unit `(X - 1) * 0x80 \| 3` drew nothing in any frame and `(X - 1) * 0x80 \| 2` and `0x30003` changed nothing (G-139) | `0x000b7f83` | depth tile pitch and flags (G-84) |
 | 3 | `+0x614` | `0x1e3ce508` | `0x7ffffff0` | constant |
 | 4 | `+0x618` | `0x1e3ce508` | `0x7ffffff0` | constant |
 | 5 | `+0x61c` | `0x00020007`; bit 3 cleared without AA | `0x0003000f` | constant with one mode bit; reads 4 after the reset |
@@ -175,7 +176,7 @@ when all ones were written (device, G-13).
 | 14 | `+0x660` | stride in bytes divided by 4 (32-bit words) | `0x00000fff` | |
 | 15 | `+0x674` | depth buffer address, or 0 | `0x01fffffc` | G-84 |
 | 16 | `+0x6d0` | 1 | `0x00000001` | constant |
-| 17 | `+0x6dc` | GL context `+0xcfc` OR 1: depth clear value; bit 0 = enable (inferred) | `0x7ffffff1` | G-84 |
+| 17 | `+0x6dc` | GL context `+0xcfc` OR 1: depth clear value; bit 0 = enable (inferred); on the unit `0x3f800001` makes LESS pass against the start of the in-frame depth test, unwritten the start fails LESS and passes GREATER (G-138) | `0x7ffffff1` | G-84 |
 | 18 | `+0x860` | `(Y - 1) << 16 \| (X - 1)` | `0x00700070` | tile counts minus 1 |
 | 19 | `+0x60c` | parameter-memory device address (target `+0x24`, from the parameter manager `+0x5c`; inferred) | `0x01fff000` | |
 | 20 | `+0x680` | 1 | not walked (start action) | starts the render |

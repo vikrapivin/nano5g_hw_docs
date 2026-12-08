@@ -131,7 +131,7 @@ Each object has one name in this book; the names below are used throughout.
 | **VIC1** | the CPU's second vectored interrupt controller at `0x38e01000`; source 53 is its bit 21 (G-15) | SoC register names |
 
 Status values, events, enable bits and the physical interrupt line are different objects: the status register holds
-the events, the enable register masks them, and the line is their AND (G-16, [chapter 7](07-events-and-waits.md)).
+the events, the enable register masks them, and the line follows their AND with the enable words tried (G-16, G-143; the role of enable bit 15 is open, [chapter 7](07-events-and-waits.md)).
 
 ## 1.4 The blocks
 
@@ -145,7 +145,7 @@ The graphics hardware is one device with several parts that share the register w
 | **VGP Lite vertex processor** | window A packets (instruction, range-word and constant uploads), the stage-enable mask of the output word | runs the vertex program of each stage for each vertex; the OS uses no path that bypasses it (G-77); a hardware bypass is not established | uploads from the CPU through window A (G-97) |
 | **MMU** | `+0x1000..+0x1028` | maps device pages to SDRAM pages for everything the core reads and writes | the CPU, one page at a time (G-30) |
 | **context logic** | `+0x810..+0x820`, `+0x864` | two context slots, store and load of a context | the CPU (G-27) |
-| **event and interrupt logic** | `+0x12c`, `+0x130`, `+0x134`; VIC1 bit 21 | records phase completion; raises interrupt 53 as status AND enable | the CPU or the interrupt handler (G-15, G-16) |
+| **event and interrupt logic** | `+0x12c`, `+0x130`, `+0x134`; VIC1 bit 21 | records phase completion; raises interrupt 53 as status AND enable (enable words `0x8775` and 0 tried; bit 15 untested) | the CPU or the interrupt handler (G-15, G-16) |
 
 The VGP Lite is fed through the same window A as the tile accelerator. The OS draws 2-D fills and clears as quads
 through stage 11 (G-77, G-76); whether window A can carry already-transformed vertices that bypass the VGP Lite is not
@@ -181,13 +181,13 @@ layout or packet format, and the correspondence of every stage is inferred (I).
   range (G-73). Larger targets are not established.
 - **Frame-buffer formats.** The 2-byte formats `0x01` (5-6-5) and `0x13` (4-4-4-4), and the 4-byte format `0x14`
   (G-71, G-72).
-- **What is not established.** A correct 3-D image with depth and blend (the depth, blend-factor and anti-aliasing
-  results are open; G-83, G-84, G-85), trilinear and compressed textures, targets above 200 x 120, any OpenGL ES
-  result, and the interrupt path with a real handler (the line was observed with no handler installed; G-16). The
+- **What is not established.** A correct 3-D image with blend (the blend-factor and anti-aliasing
+  results are open; G-83, G-85; the depth test is seen working inside one frame, G-138), trilinear and compressed textures, targets above 200 x 120, any OpenGL ES
+  result, and the interrupt path beyond the OS enable word (the line was read with no handler installed, G-16; a driver with its own handler received interrupt 53 with enable `0x8775`, G-143). The
   stall causes are open: the `arl` stall is part of `GPU-Q03`, the multi-primitive stall part of `GPU-Q13` (whose
   other open parts are the long-chain colour and the stage capacity) ([chapter 16](16-open-questions.md)).
 - **Hazards.** The conditions that stall the core or freeze the unit (the `arl` stall G-107, the two-primitive stall
-  G-54, the freeze with 160 unpaced quads G-66 and others) are listed in [chapter 15](15-device-findings.md).
+  G-54, the freeze with 160 unpaced quads G-66, G-142 and others) are listed in [chapter 15](15-device-findings.md).
 
 ## 1.7 How the core draws a frame
 

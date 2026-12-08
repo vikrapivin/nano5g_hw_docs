@@ -91,12 +91,12 @@ number format and the register files are in [chapter 5](05-instruction-encoding.
 - Special cases: overflow gives infinity; `inf + (-inf)` gives a value whose colour is 255 (nan or infinity); `inf + 1`
   and `1e38 + 1e38` also give colour 255; `-0 + 0` gives zero (0.5 in the scaled read); results below 2^-126 are zero,
   also when one operand is a denormal.
-- Precision: the sum is rounded to nearest, ties to even; a denormal operand takes part as itself and a denormal result
-  reads 0 (chapter 5 section 5.8; device, G-114, G-115).
+- Precision: the sum is rounded to nearest, ties to even; a denormal result
+  reads 0; two denormal operands with a normal sum also gave 0 (chapter 5 section 5.8; device, G-114, G-115, G-136).
 - Device results: plain `add o1, c0, r2` (`r2` = `c2`) = 0.298 0.698 0.647 1.000; `add o1, c1, -r2` and `add o1, -r2, c1`
   = 0.400 0.000 0.698 0.400; both negation bits work (G-102). A dependent chain of `add r4, r4, c` was timed at about
   0.108 us per instruction ([chapter 5](05-instruction-encoding.md), section 5.9; G-68). The colour of the 125- and
-  250-add chains was 255 where the exact sum is 0.5 (open, GPU-Q13; G-121).
+  250-add chains was 255 where the exact sum is 0.5; chains of 16 to 125 adds into an unwritten temporary gave a constant 3 times the exact excess (open, GPU-Q13; G-121, G-137).
 - OS use: 54 (27 with a negated source: 18 with `-s0`, 9 with `-s1`; 16 to an output, 38 to a temporary, 6
   `a0`-relative): fog `end - z`, point-sprite offsets.
 - Example: `add o1, c0, r2` = `e4e4e402 07c90020`.
@@ -126,10 +126,10 @@ number format and the register files are in [chapter 5](05-instruction-encoding.
 - Sources read: `s0`, `s1`.
 - Operation: `d.k = s0.k * s1.k`.
 - Write mask: per lane.
-- Special cases: `0 x inf` gives a value whose colour is 255 (nan or infinity), not 0; `nan x 1` and `1e30 x 1e30` also
+- Special cases: `0 x inf` and `inf x 0` give a positive nan and `-0 x inf` and `0 x -inf` a negative nan or -inf (device, G-135; colour 255), not 0; `nan x 1` and `1e30 x 1e30` also
   give colour 255; overflow gives infinity (`2^100 x 2^100`, `2^70 x 2^70`); `2^-100 x 2^-100` gives 0 and `2^100 x
   2^-100` gives 1.
-- Precision: single, rounded to nearest (G-114).
+- Precision: single, rounded to nearest (G-114); a denormal constant times 2^100 gave 0 (G-136).
 - Device results: `mul o1, c0, r2` (`r2` = `c1`) = 0.098 0.098 0.451 0.796; one constant read with two swizzles in one
   instruction, `mul o1, c0, c0.wzyx` = 0.161 0.239 0.239 0.161 (G-102, G-94).
 - OS use: 102 (11 to an output, 91 to a temporary, 15 `a0`-relative, 48 with a swizzle, 2 with a write mask): colour
@@ -377,9 +377,9 @@ number format and the register files are in [chapter 5](05-instruction-encoding.
   is read again after the `arl` (the destination field `r1` is not stored; inferred from that reuse, G-101, not run on
   the unit). `a0` is then added to the constant index of every source with word 1 bit 15 set, after the constant base.
 - Write mask: not applicable (the mask field is `xyzw` in all built-in programs; the effect of other masks is open).
-- Special cases: of two `arl` in a row the second wins. Hazard: see section 6.4. A constant index sum from 0 to 180
-  reads the constant at the index modulo 128; a sum of 199 or more gave an all-zero frame (read zero or vertex lost, not
-  separated), and `a0` = -1 reads zero with the vertex drawn (chapter 5 section 5.1.3; device, G-108).
+- Special cases: of two `arl` in a row the second wins. Hazard: see section 6.4. A constant index sum from 0 to 190
+  reads the constant at the index modulo 128; a sum of 195 or more gave an all-zero frame (read zero or vertex lost, not
+  separated), and `a0` = -1 reads zero with the vertex drawn (chapter 5 section 5.1.3; device, G-108, G-134).
 - Precision: floor of a single-precision lane; values other than the three tried (2.7, -0.6, 1) and other magnitudes were
   not run.
 - Device results: see section 6.4 and chapter 5 section 5.1.3: the floor of 2.7, -0.6, lane x of (1, 5, 2, 3), lane y with
@@ -495,6 +495,9 @@ produce (device, G-114, G-115, G-116).
 | `lg2` | 1e-40, 1e-39, 5e-39, 1.5e-38 (through `lg2 / 512 + 0.5`) | -infinity, -infinity, -infinity, -125.6 |
 | `frc` then `lg2` | the same four values | 0, 0, 0 (stored), and the normal 1.5e-38 kept (frc of a denormal reads 0 or `lg2` reads it as 0) |
 | `add` then `lg2` | (1e-40 + 1e-40, 1.1754944e-38 + -1e-38, 1e-40 + 0, 1.5e-38 + -1.4e-38) | 0 in all four lanes (stored 0) |
+| `add` then `lg2` | (1.1e-38, 1.17e-38, 6e-39, 1.1754942e-38) added to the same four values (sums normal) | 0 in all four lanes (G-136) |
+| `mul` then `lg2` | (1e-40, 1e-39, 5e-39, 1.1e-38) x 2^100 (products normal) | 0 in all four lanes (G-136) |
+| `mul`, compared with +inf and -inf | (0, -0, 0, inf) x (inf, inf, -inf, 0) | compare as (+nan, -nan or -inf, -nan or -inf, +nan) (G-135) |
 | `add`, `mul` | (1 + m 2^-23) + e, minus 1, times 2^23 | (2, 2, 2, 1): round to nearest, ties to even |
 
 Number-format programs (device, G-114): `(1 + 2^-k) - 1` scaled by 2^k, k = 8..23: 1 in all lanes (0.749 through the
@@ -507,7 +510,7 @@ gives infinity.
 
 | Opcode | Special values | Precision |
 |---|---|---|
-| `add`, `mul`, `mad`, `dp3`, `dp4` | `0 x inf`, `inf - inf`: colour 255; overflow to infinity from 2^128; results below 2^-126 read 0 | single; add to nearest, ties to even; `mad` not fused, product to nearest; denormal add operand used as itself, denormal result 0 |
+| `add`, `mul`, `mad`, `dp3`, `dp4` | `0 x inf` gives a nan (G-135), `inf - inf`: colour 255; overflow to infinity from 2^128; results below 2^-126 read 0 | single; add to nearest, ties to even; `mad` not fused, product to nearest; denormal result 0; a denormal operand gave 0 in `mul` (constant) and in `add` (two denormals) (G-136) |
 | `rcp` | `rcp(+-0)` = +-inf; `rcp(+-inf)` = 0; nan: colour 255 | within one output step (3.8e-6 after a gain of 1024) |
 | `rsq` | absolute value; `rsq(+-0)` = +inf; `rsq(+-inf)` = 0 | within one output step |
 | `lg2` | absolute value; `lg2(0)` = -inf; denormal operand read as 0 | exact at powers of two tried |
@@ -542,10 +545,11 @@ later return the new value, for both sources (stage 2: 3, 4 and 5; stage 9: 3 an
 | `arl a0, r12`; three `mov` to temporaries; `mov o1, c[a0+0]` | 2 | 3 | frame completed, 0.898 0.698 0.502 0.298 (`c3`) |
 | `arl a0, r12`; four `mov`; `c[a0+0]` | 2 | 4 | frame completed, `c3` |
 | `arl a0, r12`, `mov r2, c0`, `mov o1, c[a0+20]`, and the same with the constant source | 9 | 2 | both frames stalled |
+| `arl` with an input-register source, constant offsets indexing a matrix array per vertex, in a driving program | user program | not tabulated | drew correctly (G-145; the distance and stage were not recorded) |
 | `arl a0, r12` and `arl a0, c7`, read by the next instruction | 9 | 1 | both frames stalled |
 | reads 3 and 5 instructions later | 9 | 3, 5 | frame completed |
 
-Counts: 8 stalled and 10 completed single-case frames (G-107). Unrelated instructions between the `arl` and the read,
+The table's sources are the temporary `r12` and the constant `c7`; an input-register source was used in a driving program that drew correctly (G-145). Counts: 8 stalled and 10 completed single-case frames (G-107). Unrelated instructions between the `arl` and the read,
 including writes to the `arl` source register and to `o1`, change nothing. The OS built-in programs keep their first relative
 read 3 instructions after the `arl` in seven built-in programs and 4 in one (built-in program 48), counting the wrap to the first instruction
 of the stage, so they stay outside the stalled distances (observed, G-100). The other `a0` rules (floor, two `arl` in a

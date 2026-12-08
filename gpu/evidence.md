@@ -88,7 +88,7 @@ Thumb invocation requires bit 0 set. The main interrupt handler is ARM code.
   reconstruction. Context masks alone do not prove a translation formula.
 - The parameter seed, FIFO-B terminator and render-descriptor patch locations
   are known. [VGPLite container and upload framing](vgp-lite.md) are recovered;
-  a complete packet grammar, VGPLite instruction set (cause of the `arl` stall, long-chain colour, stage size) and tile-list specification
+  a complete packet grammar, VGPLite instruction set (cause of the `arl` stall, the factor of 3 in long chains, stage size) and tile-list specification
   are not recovered; the number format, special values, add rounding, denormal handling, loop field, no-result opcodes, `r14`, constant-index bit 5, instruction time and colour conversion of the vertex processor, the viewport rectangle of 3-D quads, the 16-bit frame-buffer formats and the texture colour lanes were measured on a device ([MBX Lite](mbx.md) section 17).
 - The main ISR is mapped, but helper behavior, controller trigger mode,
   `0x39400004` (it reads 0 at every point of a frame job; it read 1 once at the end of a register walk), and the shared bus words remain unresolved; event `0x80` is raised by a write to `+0x834`, and `0x8000` is an enable-gated summary bit.

@@ -37,7 +37,7 @@ seen only after a CPU store of that value into `+0x12c` (section 7.4).
 | `0x4` | render pairs written, render completed (part of `0x4c`) | acknowledge `0xc`, set state flag `+0x80` | G-18, G-22, G-200 |
 | `0x8` | part of `0x4c`; cleared by the acknowledge `0xc` that belongs to bit `0x4` | cleared with `0x4`, never tested alone | G-18, G-200 |
 | `0x10` | end-of-scene word `0xf0000000` through window A (geometry done); also `+0x808 = 1` after `+0x804 = 1` with no scene sent | acknowledge `0x10`; mark the tile lists ready, pump the rings and thereby write the render job from interrupt context (`osos mem:0x0829a1b8`); with a dummy flush pending only set the geometry-done flag | G-18, G-57, G-62 |
-| `0x20` | store only; nothing raised it on the unit (no exhaustion run was a valid test, [chapter 15](15-device-findings.md), section 15.1.2) | acknowledge `0x20` first; `MBX_EventParamExhausted` (`osos mem:0x0829a21c`): pump the rings, continue the frame as a partial render ([chapter 10](10-os-driver.md), sections 10.7 and 10.8) | G-21, G-22, G-66 |
+| `0x20` | parameter memory full: read 0 until 66 quads (3 pages) and 133 quads (5 pages) were written and `0x20` after the next one, with the FIFO occupancy then stuck at 7; also a CPU store | acknowledge `0x20` first; `MBX_EventParamExhausted` (`osos mem:0x0829a21c`): pump the rings, continue the frame as a partial render ([chapter 10](10-os-driver.md), sections 10.7 and 10.8) | G-21, G-22, G-142 |
 | `0x40` | parameter-memory set-up (`+0x6d8`); render pairs (part of `0x4c`); write of 1 to `+0x834` | acknowledge `0x40`, set state flag `+0x84` | G-18, G-19, G-34, G-200 |
 | `0x80` | write of 1 to `+0x834` (with `0x40`: `0xc0`) | no case in the handler | G-19 |
 | `0x100` | new context (`+0x81c`), context store (`+0x814`), context load (`+0x818`); 1 us to 3 ms after the write | acknowledge `0x100`, set state flag `+0x44` | G-18, G-28 |
@@ -46,8 +46,9 @@ seen only after a CPU store of that value into `+0x12c` (section 7.4).
 | `0x8000` | not a source: reads set together with a pending enabled bit when the enable word has bit 15 set | no code tests it | G-20, G-22 |
 
 Observations behind the "store only" rows: scenes, context transfers, resets, the window-B tail and the registers `+0x804`, `+0x808`,
-`+0x80c` and `+0x834` were all run and none raised `0x1`, `0x2`, `0x200` or `0x20`; no hardware source was found for them or for
-`0x8000` (device, G-21). That a hardware condition for them exists on some other path is not excluded (open).
+`+0x80c` and `+0x834` were all run and none raised `0x1`, `0x2` or `0x200`; no hardware source was found for them or for
+`0x8000` (device, G-21). Event `0x20` has a hardware source, a scene that fills parameter memory (device, G-142; the scene is in
+[chapter 4](04-fifos-and-memory-maps.md), section 4.5.4). That a hardware condition for them exists on some other path is not excluded (open).
 
 ## 7.3 Completion rules
 
@@ -90,7 +91,7 @@ The CPU can store bits `0x7ff` into the status register; bits 11 to 14 and bit 1
 once and is cleared by `+0x134`. This holds with the enable words `1`, `0` and `0x8775`. A store of `0xffff` reads `0x7ff` (with
 enable `0x8775`: `0x87ff`); a store of `0x8000` reads 0 (device, G-20).
 
-This is the only source of `0x1`, `0x2`, `0x200` and `0x20` seen on the unit (device, G-21). The OS uses the same mechanism on its own
+This is the only source of `0x1`, `0x2` and `0x200` seen on the unit, and one of two for `0x20` (device, G-21, G-142). The OS uses the same mechanism on its own
 account: it stores 1 to the status register after a flip command and in several of its waits, to make the interrupt handler's `0x1`
 case pump the command rings (observed, G-201; the effect of the store on the unit, bit `0x1` at once with any enable word, is
 device-confirmed). Because the line follows status AND enable (section 7.5), a CPU store of an enabled bit also raises the
@@ -103,12 +104,20 @@ The core has one interrupt output. It is source 53 of the chip's interrupt contr
 entry `osos mem:0x2200e9f0` = `0x082a8071`, walks the device records from `osos mem:0x085514d0` and calls the record's callback
 `osos mem:0x083ac144` (G-15, observed).
 
-**Level, status AND enable.** Reading the VIC1 raw register (`0x38e01008`) around a frame with enable word `0x8775`: bit 21 was 0 at
+**Level.** Reading the VIC1 raw register (`0x38e01008`) around a frame with enable word `0x8775`: bit 21 was 0 at
 idle, 1 from geometry done (`0x8010`), still 1 at render done (`0x804c`), and 0 again after the acknowledge. With enable 0 the same
-frame (`0x10`, `0x4c`) left bit 21 at 0. The line is therefore level sensitive and equals "any status bit enabled and set"
+frame (`0x10`, `0x4c`) left bit 21 at 0. The line is therefore level sensitive and, with these two enable words, follows "any status bit enabled and set"
 (device, G-16). The VIC1 masked status (`0x38e01000`) stayed 0 because the source was not enabled in the controller, and the VIC0
-raw word did not change (device, G-16). Source 53 was not enabled in the controller during these runs (device, G-131). No handler ran on the unit; the behaviour with a
-handler running is open (GPU-Q28).
+raw word did not change (device, G-16). Source 53 was not enabled in the controller during these runs (device, G-131). No handler ran in these line reads.
+
+**Enable bit 15.** Only the enable words `0x8775` and 0 were used in the line reads, so whether the line depends on enable bit 15 (`0x8000`)
+was not tested at the controller. A driver program that enabled only the event it was about to wait for (`+0x130` = `0x40`, `0x100` or
+`0x10 | 0x4 | 0x40`, bit 15 clear) received no interrupt 53 at its first wait within the time limit, at every start of three programs;
+the same driver with `+0x130` = `0x8775` written once after the reset cycles, its handler saving, clearing and restoring the word as the
+OS does, received the interrupt three times per frame (geometry done `0x10`, render events `0x4` and `0x40`): 1,746 handler entries for 582
+frames, 207 for 69 frames and 813 in a third run, with no expired wait (device, G-143). This is consistent with bit 15 gating the line
+(inferred), but the first driver differed in more than that bit, so it is not established. Open (GPU-Q28 follow-up Q28b): the VIC1 raw
+bit 21 read around one frame with enable `0x8775`, `0x0775`, `0x8054` and `0x0054` settles it; the behaviour of other handlers is open.
 
 **Baseline raw bits.** Raw pending bits of VIC0 (5, 8, 19) and VIC1 bit 22 appear in the baseline of tests that use none of those
 sources, so a single raw read cannot attribute them; the bit 21 reads above were taken around a frame with the enable word as the only
@@ -157,8 +166,9 @@ event bit from section 7.2.
 
 ## 7.8 The waits measured
 
-All waits below are polls of `+0x12c` from the CPU on 32 x 16 and 64 x 32 frames (72 and 288 drawn pixels); they bound the latency of the
-event, not the throughput of the core.
+The first rows are polls of `+0x12c` from the CPU on 32 x 16 and 64 x 32 frames (72 and 288 drawn pixels); they bound the latency of the
+event, not the throughput of the core. The two rows for the 240 x 376 target are means over many frames of a driver that waits for the
+interrupt (582 and 69 frames for the first two scenes; the terrain strips as two passes of one run), with no expired wait and no reset.
 
 | Wait | Typical | Range | Evidence |
 |---|---|---|---|
@@ -167,6 +177,8 @@ event, not the throughput of the core.
 | render pairs to `0x4c` | 16 us | 1 to 85 us | G-67 |
 | geometry done, one dependent `add` | 0 to 1 us | adds about 0.108 us each: 125 adds 13 to 14 us, 250 adds 27 to 29 us (occasional 41 to 460 us) | G-68 |
 | draw-complete wait after the long chain | 17 to 18 us | unchanged by the chain length | G-68 |
+| stream start to geometry done, driver using the interrupt, 240 x 376 target | 1.58 ms for 19 primitives and 3,010 words; 2.38 ms for 298 primitives and 7,181 words | 2.80 ms for a lit terrain strip of 348 triangles, 4.86 ms for 851 triangles | G-144 |
+| render start to both render events, same driver and target | 2.07 to 2.18 ms | 2.39 ms (348 triangles) and 2.69 ms (851 triangles) | G-144 |
 | geometry done, 3.25 ms once | a single early observation | not seen again in 102 repeated frames (GPU-Q26, answered as to repetition); the cause is not explained | G-68 |
 | one full test script (16 reset cycles of 500 us on and off, set-up, two frames, read-back) | 23 ms | 16 ms of it reset delay | G-69 |
 
@@ -185,7 +197,8 @@ runs before `0x10` is raised is inferred. Instruction timing in general and the 
   power resume and target destroy (observed, G-60, G-14). What the hardware does if an unlimited wait never ends beyond the stall
   described is open (GPU-Q36).
 - **Unit froze.** 160 unpaced quads at 3 and 5 pages of parameter memory froze the unit and no status of those runs was read (device,
-  G-66; [chapter 15](15-device-findings.md), section 15.1.2; the cause is open, GPU-Q25).
+  G-66; [chapter 15](15-device-findings.md), section 15.1.2). With the writes paced the core stopped taking the stream at about 67 and 134
+  quads after raising `0x20` (device, G-142); a CPU write that blocks on a FIFO the core no longer takes would fit (inferred, GPU-Q25).
 
 A driver written for the unit therefore needs its own limit on every poll of `+0x12c`: neither the status nor the interrupt line
 reports a stalled core.

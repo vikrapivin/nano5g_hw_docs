@@ -34,7 +34,7 @@ Phases other than a frame:
 - **Context transfers.** A store (`+0x814` = 1), a load (`+0x818` = 1) and a new context (`+0x81c` = 1) each raise
   `0x100` within 3 ms; the three are not told apart by the status (G-28).
 - **Partial render.** On event `0x20` (parameter memory exhausted) the OS restarts through `+0x80c` = 0 and `+0x808` =
-  1; the purpose is inferred and was not run on the unit (G-61; the OS path is in [chapter 10](10-os-driver.md),
+  1; the purpose is inferred; the unit raised `0x20` (G-142) but the restart was not run (G-61; the OS path is in [chapter 10](10-os-driver.md),
   section 10.7).
 
 ## 2.2 Start
